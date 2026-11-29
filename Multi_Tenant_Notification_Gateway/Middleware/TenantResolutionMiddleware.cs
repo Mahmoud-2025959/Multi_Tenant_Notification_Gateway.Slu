@@ -7,8 +7,6 @@ using NotificationGateway.Infrastructure.Tenancy;
 
 namespace Multi_Tenant_Notification_Gateway.Middleware;
 
-public sealed record TenantSnapshot(Guid Id, string Code, bool IsActive, int RequestsPerMinute);
-
 /// <summary>
 /// Tenant identification and resolution (spec §3). Runs after authentication and routing.
 ///
@@ -102,7 +100,12 @@ public sealed class TenantResolutionMiddleware(RequestDelegate next)
     private static Task Deny(HttpContext context, string detail)
     {
         context.Response.StatusCode = StatusCodes.Status403Forbidden;
-        return context.Response.WriteAsJsonAsync(new ProblemDetails { Status = 403, Title = "Tenant access denied", Detail = detail },
+        return context.Response.WriteAsJsonAsync(new ProblemDetails
+            {
+                Status = 403,
+                Title = Multi_Tenant_Notification_Gateway.Localization.ApiMessages.Title("Tenant access denied"),
+                Detail = Multi_Tenant_Notification_Gateway.Localization.ApiMessages.Translate(detail)
+            },
             options: null, contentType: "application/problem+json");
     }
 }

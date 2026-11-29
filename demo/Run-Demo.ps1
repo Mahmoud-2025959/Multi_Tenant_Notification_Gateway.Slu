@@ -6,6 +6,7 @@
 .DESCRIPTION
     Drives the RUNNING API through every area the task is evaluated on and prints a PASS/FAIL line per check:
       1  Provider abstraction & catalog              8  Preferences (T10)
+     (15 Search/filter/paging + Arabic/English messages)
       2  Central API + fallback (T01, T05, T17)      9  Quota (T15) and optional rate limit
       3  Second tenant, own providers (T03, T09)    10  Tenant isolation & authorization (T07, T08)
       4  Idempotency (T11)                          11  Secrets & rotation (T18)
@@ -140,9 +141,9 @@ function Show($n) {
 }
 
 function Remember-Providers([string]$Token, [string]$Tenant) {
-    $r = Call GET "/api/tenants/$Tenant/providers" $Token
-    foreach ($p in @($r.Body)) { $Names[[string]$p.id] = $p.name }
-    @($r.Body)
+    $r = Call GET "/api/tenants/$Tenant/providers?pageSize=200" $Token
+    foreach ($p in @($r.Body.items)) { $Names[[string]$p.id] = $p.name }
+    @($r.Body.items)
 }
 function New-Provider([string]$Token, [string]$Tenant, [string]$Key, [string]$Name, [hashtable]$Settings, [hashtable]$Secrets = @{}, [string]$Sender) {
     $b = @{ providerKey = $Key; name = $Name; settings = $Settings; secrets = $Secrets }
@@ -188,17 +189,19 @@ $U1 = New-Token "manager-1" $T1Id @("TenantUser")
 $U2 = New-Token "branch-user-1" $T2Id @("TenantUser")
 Step "Tokens issued: SystemAdmin, tenant-001 admin, tenant-002 admin, manager-1, branch-user-1"
 
-$tenants = (Call GET "/api/admin/tenants" $SYS).Body
+$tenants = (Call GET "/api/admin/tenants?pageSize=200" $SYS).Body.items
 $seeded = @($tenants | Where-Object code -in "tenant-001", "tenant-002").Count -eq 2
 Check "SETUP" "Seeded tenants tenant-001 and tenant-002 exist" $seeded
 if (-not $seeded) { Write-Host "  Run the API once in Development with Database:SeedDemoData = true." -ForegroundColor Red; exit 1 }
 $null = Remember-Providers $T1 "tenant-001"; $null = Remember-Providers $T2 "tenant-002"
+$price = Call PUT "/api/providers/fake-sms" $SYS @{ isEnabled = $true; estimatedCostPerMessage = 0.25; costCurrency = "EGP" }
+Step "Catalog list price for fake-sms set to 0.25 EGP per segment (frozen on every accepted SMS from now on)"
 Write-Host "  Tip: open $Api/demo/live.html, connect as tenant-001 / manager-1 to watch SignalR pushes live." -ForegroundColor Yellow
 Next
 
 # ====================================================================== 1. catalog
 Scene "1" "Provider abstraction: one interface, many adapters" "Architecture & provider abstraction, Provider integrations"
-$catalog = @((Call GET "/api/providers" $T1).Body)
+$catalog = @((Call GET "/api/providers?pageSize=200" $T1).Body.items)
 $catalog | Select-Object key, channel, displayName, capabilities | Format-Table -AutoSize | Out-String | Write-Host
 $channels = $catalog.channel | Sort-Object -Unique
 $missing = @(@("InApp", "SignalR", "Email", "Sms", "WhatsApp", "Push", "Voice") | Where-Object { $_ -notin $channels })
@@ -382,6 +385,12 @@ $q2 = Send $T3 (Late "demo-user" @("InApp"))
 Check "T15" "1st message accepted, 2nd -> 429 (quota consumed atomically in SQL, policy: Reject)" ($q1.Status -eq 202 -and $q2.Status -eq 429) "HTTP $($q1.Status), then HTTP $($q2.Status) $($q2.Body.title)"
 $other = Send $T1 (Late "manager-1" @("InApp") "Unaffected")
 Check "Q-2" "tenant-001 is not affected by tenant '$code' quota" ($other.Status -eq 202)
+$raised = Call PATCH "/api/tenants/$code/quotas/$($q.Body.id)" $SYS @{ adjustBy = 5 }
+$q3 = Send $T3 (Late "demo-user" @("InApp"))
+Check "Q-3" "Platform raises the quota by +5 after it was created -> sending works again" `
+    ($raised.Status -eq 200 -and $raised.Body.limit -eq 6 -and $q3.Status -eq 202) "limit = $($raised.Body.limit), used = $($raised.Body.usedInCurrentPeriod), remaining = $($raised.Body.remaining)"
+$overview = Call GET "/api/admin/quotas?search=$code" $SYS
+Check "Q-4" "Platform overview of every tenant's quota usage (search by tenant)" ($overview.Status -eq 200 -and $overview.Body.total -ge 1)
 if ($q.Body.id) { $null = Call DELETE "/api/tenants/$code/quotas/$($q.Body.id)" $SYS }
 
 if ($WithRateLimit) {
@@ -497,21 +506,45 @@ Next
 
 # ====================================================================== 14. reports
 Scene "14" "Monitoring and reports" "Monitoring & reporting"
-$null = Call PUT "/api/providers/fake-sms" $SYS @{ isEnabled = $true; estimatedCostPerMessage = 0.25; costCurrency = "EGP" }
 $sum = (Call GET "/api/tenants/tenant-001/reports/summary" $T1).Body
-Info ("tenant-001: notifications={0}  deliveries={1}  success={2:P0}  failure={3:P0}  deadLettered={4}  retries={5}" -f `
+Info ("tenant-001: notifications={0}  deliveries={1}  success={2:N1}%  failure={3:N1}%  deadLettered={4}  retries={5}" -f `
         $sum.totalNotifications, $sum.totalDeliveries, $sum.successRate, $sum.failureRate, $sum.deadLettered, $sum.totalRetries)
 Check "REP-1" "Summary report (totals, rates, by channel/status, retries, quota use)" ($sum.totalNotifications -ge 1)
 $prov = @((Call GET "/api/tenants/tenant-001/reports/providers" $T1).Body)
 $prov | Select-Object providerKey, calls, accepted, failed, uncertain, skipped, averageLatencyMs, successRate | Format-Table -AutoSize | Out-String | Write-Host
 Check "REP-2" "Provider report shows the failing primary and the healthy backup (fake-sms)" (@($prov | Where-Object { $_.providerKey -eq "fake-sms" -and $_.failed -ge 1 -and $_.accepted -ge 1 }).Count -eq 1)
-$cost = @((Call GET "/api/tenants/tenant-001/reports/cost" $T1).Body)
-$cost | Format-Table -AutoSize | Out-String | Write-Host
-Check "REP-3" "Cost estimate uses the catalog price (0.25 EGP per SMS)" (@($cost | Where-Object { $_.providerKey -eq "fake-sms" -and $_.estimatedCost -gt 0 }).Count -eq 1)
+$costReport = (Call GET "/api/tenants/tenant-001/reports/cost" $T1).Body
+$costReport.rows | Select-Object providerKey, currency, acceptedMessages, billableUnits, cost, uncertainMessages, possibleExtraCost, unpricedMessages |
+    Format-Table -AutoSize | Out-String | Write-Host
+foreach ($n in @($costReport.notes)) { Info $n }
+$smsCost = @($costReport.rows | Where-Object { $_.providerKey -eq "fake-sms" -and $_.currency -eq "EGP" -and $_.cost -gt 0 })
+Check "REP-3" "Cost = accepted SMS only, price frozen per message (0.25 EGP per segment), totals per currency" `
+    ($smsCost.Count -eq 1 -and @($costReport.totals | Where-Object currency -eq "EGP").Count -eq 1) "EGP total = $(@($costReport.totals | Where-Object currency -eq 'EGP')[0].cost)"
 $usage = Call GET "/api/admin/reports/tenant-usage" $SYS
-$usage.Body | Format-Table -AutoSize | Out-String | Write-Host
+$usage.Body.items | Format-Table tenantCode, notifications, deliveries, delivered, failed, deadLettered -AutoSize | Out-String | Write-Host
 $deny = Call GET "/api/admin/reports/tenant-usage" $T1
 Check "REP-4" "Platform-wide usage for SystemAdmin only (tenant admin -> 403)" ($usage.Status -eq 200 -and $deny.Status -eq 403)
+
+Next
+
+# ====================================================================== 15. search / paging / Arabic
+Scene "15" "Search, filters and paging on every list; Arabic / English API messages" "Usability of the admin APIs"
+$hist = Call GET "/api/notifications?search=manager-1&channel=Sms&pageSize=2&sortBy=createdAt&sortDir=desc" $T1
+Check "LIST-1" "History: search + channel filter + page size" ($hist.Status -eq 200 -and $hist.Body.pageSize -eq 2 -and $hist.Body.total -ge 1) `
+    "total = $($hist.Body.total), pages = $($hist.Body.totalPages)"
+$provList = Call GET "/api/tenants/$code/providers?search=SMS&isActive=true&pageSize=3" $T3
+Check "LIST-2" "Provider configurations: search + filter + paging" ($provList.Status -eq 200 -and @($provList.Body.items).Count -le 3 -and $provList.Body.total -ge 1) `
+    "total = $($provList.Body.total), this page = $(@($provList.Body.items).Count)"
+$dlList = Call GET "/api/tenants/$code/dead-letters?status=Uncertain" $T3
+Check "LIST-3" "Dead letters filtered by status" ($dlList.Status -eq 200 -and @($dlList.Body.items | Where-Object { $_.status -ne "Uncertain" }).Count -eq 0)
+$arBad = Call POST "/api/tenants/$code/providers" $T3 @{ providerKey = "no-such-provider"; name = "x"; settings = @{}; secrets = @{} } -Headers @{ "Accept-Language" = "ar" }
+$arMsg = @($arBad.Body.errors.ProviderKey)[0]
+Check "I18N-1" "Accept-Language: ar -> error message in Arabic" ($arBad.Status -eq 400 -and $arMsg -match "[\u0600-\u06FF]") $arMsg
+$enBad = Call POST "/api/tenants/$code/providers" $T3 @{ providerKey = "no-such-provider"; name = "x"; settings = @{}; secrets = @{} }
+Check "I18N-2" "No header -> English" ($enBad.Status -eq 400 -and @($enBad.Body.errors.ProviderKey)[0] -match "Unknown provider") @($enBad.Body.errors.ProviderKey)[0]
+$labels = Call GET "/api/meta/labels?lang=ar"
+Check "I18N-3" "Status labels for the UI in Arabic (/api/meta/labels?lang=ar)" ($labels.Body.labels.deliveryStatus.Delivered -match "[\u0600-\u06FF]") $labels.Body.labels.deliveryStatus.Delivered
+Write-Host "  Live stream without SignalR (SSE):  curl -N `"$Api/api/me/notifications/stream?access_token=<user token>`"" -ForegroundColor Yellow
 
 # ====================================================================== summary
 Write-Host ""

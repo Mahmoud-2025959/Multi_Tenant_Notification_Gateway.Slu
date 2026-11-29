@@ -30,7 +30,10 @@ public sealed class NotificationProvider
     /// <summary>System admins can globally disable a product (e.g. vendor outage, contract ended).</summary>
     public bool IsEnabled { get; private set; }
 
-    /// <summary>Optional cost per message used by the cost-estimation report.</summary>
+    /// <summary>
+    /// Platform list price per billable unit. Used for shared configurations, and for tenant configurations that do not
+    /// carry their own negotiated price. Snapshotted on every accepted attempt, so a later price change never rewrites history.
+    /// </summary>
     public decimal? EstimatedCostPerMessage { get; private set; }
     public string? CostCurrency { get; private set; }
 
@@ -43,9 +46,6 @@ public sealed class NotificationProvider
 
     public void SetEnabled(bool enabled) => IsEnabled = enabled;
 
-    public void SetPricing(decimal? costPerMessage, string? currency)
-    {
-        EstimatedCostPerMessage = costPerMessage;
-        CostCurrency = currency;
-    }
+    public void SetPricing(decimal? costPerMessage, string? currency) =>
+        (EstimatedCostPerMessage, CostCurrency) = Pricing.Normalize(costPerMessage, currency);
 }

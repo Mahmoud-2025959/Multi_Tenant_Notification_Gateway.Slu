@@ -3,44 +3,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using NotificationGateway.Application.Abstractions;
 using NotificationGateway.Application.Common;
-using NotificationGateway.Domain.Notifications;
 using NotificationGateway.Domain.Webhooks;
 
 namespace NotificationGateway.Application.Webhooks;
-
-/// <summary>Raw HTTP callback, transport-independent (built by the API controller).</summary>
-public sealed record WebhookRequest(
-    string Url,
-    IReadOnlyDictionary<string, string> Headers,
-    string Body,
-    IReadOnlyDictionary<string, string> Form)
-{
-    public string? Header(string name) =>
-        Headers.FirstOrDefault(h => string.Equals(h.Key, name, StringComparison.OrdinalIgnoreCase)).Value;
-}
-
-public enum ReceiptStatus { Delivered, Failed, Other }
-
-public sealed record ProviderReceipt(string EventId, string ProviderMessageId, ReceiptStatus Status, string? Reason, DateTimeOffset? OccurredAt);
-
-/// <summary>Provider specific callback parsing + signature verification. One per provider key that sends receipts.</summary>
-public interface IProviderWebhookHandler
-{
-    string ProviderName { get; }
-    bool Verify(WebhookRequest request, string signingSecret);
-    IReadOnlyList<ProviderReceipt> Parse(WebhookRequest request);
-}
-
-public sealed record WebhookResult(int Received, int Applied, int Duplicates, int Unmatched);
-
-public sealed record WebhookRegistrationDto(Guid Id, Guid ProviderConfigurationId, string ProviderKey, string CallbackPath, bool IsActive, DateTimeOffset CreatedAt);
-
-/// <summary>Returned once at creation/rotation; the secret is never readable again.</summary>
-public sealed record WebhookSecretDto(Guid Id, string CallbackPath, string SigningSecret);
-
-public sealed record CreateWebhookRequest(Guid ProviderConfigurationId, string? SigningSecret);
-
-public sealed record RotateWebhookSecretRequest(string? SigningSecret, int GracePeriodMinutes = 60);
 
 /// <summary>
 /// Inbound provider callbacks. Order of checks matters:
@@ -139,11 +104,20 @@ public sealed class WebhookService(
 
     // ------------------------------------------------------------------ registration (tenant admin)
 
-    public async Task<IReadOnlyList<WebhookRegistrationDto>> ListAsync(CancellationToken ct)
+    private static readonly Dictionary<string, Func<IQueryable<NotificationWebhook>, bool, IQueryable<NotificationWebhook>>> WebhookSort = PagingExtensions.Fields(
+        ("createdAt", PagingExtensions.By<NotificationWebhook, DateTimeOffset>(w => w.CreatedAt)),
+        ("providerKey", PagingExtensions.By<NotificationWebhook, string>(w => w.ProviderKey)),
+        ("isActive", PagingExtensions.By<NotificationWebhook, bool>(w => w.IsActive)));
+
+    public async Task<PagedResult<WebhookRegistrationDto>> ListAsync(WebhookListQuery q, CancellationToken ct)
     {
         tenantContext.RequireTenantId();
-        var rows = await db.Webhooks.AsNoTracking().OrderBy(w => w.CreatedAt).ToListAsync(ct);
-        return rows.Select(w => new WebhookRegistrationDto(w.Id, w.ProviderConfigurationId, w.ProviderKey, Path(w), w.IsActive, w.CreatedAt)).ToList();
+        var query = db.Webhooks.AsNoTracking();
+        if (q.IsActive is not null) query = query.Where(w => w.IsActive == q.IsActive);
+        if (q.ProviderConfigurationId is not null) query = query.Where(w => w.ProviderConfigurationId == q.ProviderConfigurationId);
+        if (q.Term is { } term) query = query.Where(w => w.ProviderKey.Contains(term));
+        var page = await query.SortBy(q, WebhookSort, "createdAt", defaultDescending: false).ToPagedAsync(q, ct);
+        return page.Map(w => new WebhookRegistrationDto(w.Id, w.ProviderConfigurationId, w.ProviderKey, Path(w), w.IsActive, w.CreatedAt));
     }
 
     public async Task<WebhookSecretDto> CreateAsync(CreateWebhookRequest request, CancellationToken ct)

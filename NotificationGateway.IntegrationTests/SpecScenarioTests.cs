@@ -457,7 +457,7 @@ public sealed class SpecScenarioTests(GatewayFactory factory)
         over.StatusCode.Should().Be((HttpStatusCode)429);
 
         var quotas = await rejecting.Admin.GetFromJsonAsync<JsonElement>($"{rejecting.Base}/quotas", GatewayFactory.Json);
-        quotas[0].GetProperty("usedInCurrentPeriod").GetInt64().Should().Be(1);   // the rejected request consumed nothing
+        quotas.GetProperty("items")[0].GetProperty("usedInCurrentPeriod").GetInt64().Should().Be(1);   // the rejected request consumed nothing
 
         // Defer policy → accepted, but deliveries wait for the next period.
         var deferring = await factory.CreateTenantAsync();

@@ -35,6 +35,28 @@ public sealed class DeliveryAttempt : Entity, ITenantOwned
     public DateTimeOffset? CompletedAt { get; private set; }
     public long? DurationMs { get; private set; }
 
+    // ---- cost snapshot, taken when the provider accepted (or may have accepted) the message
+    /// <summary>Billable units: SMS segments, otherwise 1 per message.</summary>
+    public int? BillableUnits { get; private set; }
+    /// <summary>Price per unit at the time of the call (configuration price, else catalog list price).</summary>
+    public decimal? UnitCost { get; private set; }
+    /// <summary>BillableUnits x UnitCost. Null when no price was configured at the time.</summary>
+    public decimal? Cost { get; private set; }
+    public string? CostCurrency { get; private set; }
+
+    /// <summary>
+    /// Records what this call cost at today's price. Prices are frozen per attempt, so changing the catalog price later
+    /// does not change past reports.
+    /// </summary>
+    public void RecordCost(int billableUnits, decimal? unitCost, string? currency)
+    {
+        if (billableUnits < 0) throw new DomainException("attempt.units", "Billable units cannot be negative.");
+        BillableUnits = billableUnits;
+        UnitCost = unitCost;
+        CostCurrency = unitCost is null ? null : currency;
+        Cost = unitCost is null ? null : decimal.Round(unitCost.Value * billableUnits, 6);
+    }
+
     public void Complete(AttemptOutcome outcome, string? providerMessageId, string? errorCode, string? errorMessage, int? httpStatus, DateTimeOffset completedAt)
     {
         if (Outcome is not null) throw new DomainException("attempt.already_completed", "Attempt already completed.");

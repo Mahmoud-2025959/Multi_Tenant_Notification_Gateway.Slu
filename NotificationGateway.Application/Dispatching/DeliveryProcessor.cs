@@ -1,40 +1,19 @@
-using System.Diagnostics;
-using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using NotificationGateway.Application.Abstractions;
-using NotificationGateway.Application.Common;
+using NotificationGateway.Application.Billing;
 using NotificationGateway.Application.Providers;
 using NotificationGateway.Domain.Enums;
 using NotificationGateway.Domain.Notifications;
-using NotificationGateway.Domain.Preferences;
 using NotificationGateway.Domain.Providers;
-using NotificationGateway.Domain.Tenants;
 
 namespace NotificationGateway.Application.Dispatching;
 
-public static class RetryPolicy
-{
-    /// <summary>delay = min(base * 2^(round-1), max) ± 20% jitter (jitter avoids retry storms after a vendor outage).</summary>
-    public static TimeSpan Backoff(int round, int baseSeconds, int maxSeconds, Random? random = null)
-    {
-        var exponent = Math.Clamp(round - 1, 0, 20);
-        var seconds = Math.Min(baseSeconds * Math.Pow(2, exponent), maxSeconds);
-        var jitter = 1 + ((random ?? Random.Shared).NextDouble() * 0.4 - 0.2);
-        return TimeSpan.FromSeconds(Math.Max(1, seconds * jitter));
-    }
-}
-
-public sealed class CircuitBreakerOptions
-{
-    public int FailureThreshold { get; set; } = 5;
-    public int OpenSeconds { get; set; } = 60;
-}
-
-public enum ProcessResult { Skipped, Delivered, Sent, Retrying, Failed, DeadLettered, Uncertain, Suppressed, Deferred }
-
 /// <summary>
 /// Processes ONE leased delivery: tenant policy → user preferences → provider chain with fallback → classification.
+/// It only orchestrates; each decision lives in its own collaborator:
+/// <see cref="IDeliveryPreferenceGate"/> (preferences), <see cref="IProviderCircuitBreaker"/> (skip failing providers),
+/// <see cref="IProviderCallExecutor"/> (the provider call itself), <see cref="IAttemptCostRecorder"/> (price snapshot).
 ///
 /// Fallback rules (docs/Notification_Routing_and_Fallback.md):
 ///  * TransientFailure / ProviderFailure → immediately try the next provider in the chain (same round).
@@ -49,23 +28,18 @@ public sealed class DeliveryProcessor(
     ITenantContext tenantContext,
     IProviderRegistry registry,
     ProviderResolver providerResolver,
-    ISecretProtector protector,
-    CircuitBreakerOptions circuit,
+    IDeliveryPreferenceGate preferenceGate,
+    IProviderCircuitBreaker circuitBreaker,
+    IProviderCallExecutor callExecutor,
+    IAttemptCostRecorder costRecorder,
     TimeProvider clock,
     ILogger<DeliveryProcessor> logger)
 {
+    private const string AllSkippedMessage = "All providers were skipped (circuit open).";
+
     public async Task<ProcessResult> ProcessAsync(Guid deliveryId, string workerId, CancellationToken ct)
     {
-        NotificationDelivery? delivery;
-        using (tenantContext.BeginSystemScope())
-        {
-            // The worker does not know the tenant until the row is read.
-            delivery = await db.Deliveries
-                .Include(d => d.Notification)
-                .Include(d => d.Recipient)
-                .FirstOrDefaultAsync(d => d.Id == deliveryId, ct);
-        }
-
+        var delivery = await LoadLeasedDeliveryAsync(deliveryId, ct);
         if (delivery is null || delivery.Status != DeliveryStatus.Processing || delivery.LockedBy != workerId)
             return ProcessResult.Skipped;
 
@@ -81,127 +55,22 @@ public sealed class DeliveryProcessor(
         if (!tenant.IsActive || setting is not { IsEnabled: true })
         {
             delivery.Suppress(!tenant.IsActive ? "Tenant is inactive." : $"Channel {delivery.Channel} is disabled for the tenant.", now);
-            await db.SaveChangesAsync(ct);
-            return ProcessResult.Suppressed;
+            return await SaveAsync(ProcessResult.Suppressed, ct);
         }
 
-        // ---- user preferences (opt-outs, quiet hours), with critical override
-        var preferenceDecision = await ApplyPreferencesAsync(delivery, tenant, now, ct);
-        if (preferenceDecision is not null)
-        {
-            await db.SaveChangesAsync(ct);
-            return preferenceDecision.Value;
-        }
+        // ---- user preferences (opt-outs, preferred channels, quiet hours), with critical override
+        if (await preferenceGate.ApplyAsync(delivery, tenant, now, ct) is { } preferenceResult)
+            return await SaveAsync(preferenceResult, ct);
 
-        // ---- provider chain (primary + fallbacks), resolved by ProviderResolver
-        var usable = await providerResolver.ResolveChainAsync(delivery.Channel, ct);
-
-        if (usable.Count == 0)
+        // ---- provider chain (primary + fallbacks)
+        var chain = await providerResolver.ResolveChainAsync(delivery.Channel, ct);
+        if (chain.Count == 0)
         {
             delivery.DeadLetter($"No active provider is configured for {delivery.Channel}.", now);
-            await db.SaveChangesAsync(ct);
-            return ProcessResult.DeadLettered;
+            return await SaveAsync(ProcessResult.DeadLettered, ct);
         }
 
-        var attemptNumber = await db.DeliveryAttempts.CountAsync(a => a.DeliveryId == delivery.Id, ct);
-        var startIndex = delivery.ProviderIndex < usable.Count ? delivery.ProviderIndex : 0;
-        var calledAny = false;
-        string lastError = "All providers were skipped (circuit open).";
-
-        for (var index = startIndex; index < usable.Count; index++)
-        {
-            if (delivery.AttemptsExhausted)
-            {
-                delivery.DeadLetter($"Max attempts ({delivery.MaxAttempts}) reached. Last error: {lastError}", clock.GetUtcNow());
-                await db.SaveChangesAsync(ct);
-                return ProcessResult.DeadLettered;
-            }
-
-            var config = usable[index].Configuration;
-            var adapter = usable[index].Adapter;
-            var health = await db.ProviderHealth.FirstOrDefaultAsync(h => h.ProviderConfigurationId == config.Id, ct);
-            if (health is null)
-            {
-                health = new ProviderHealth(config.Id);
-                db.ProviderHealth.Add(health);
-            }
-
-            now = clock.GetUtcNow();
-            if (!health.AllowsCall(now))
-            {
-                lastError = $"Provider {config.ProviderKey} skipped: circuit open until {health.OpenUntil:u}.";
-                db.DeliveryAttempts.Add(SkippedAttempt(delivery, ++attemptNumber, config, now, lastError));
-                continue;
-            }
-            if (health.State == ProviderCircuitState.Open) health.MoveToHalfOpen();
-
-            // ---- write-ahead: commit "call in flight" BEFORE calling the provider (crash recovery, T12)
-            delivery.MarkCallInFlight(config.Id, config.ProviderKey, now);
-            var attempt = new DeliveryAttempt(delivery.TenantId, delivery.Id, ++attemptNumber, config.Id, config.ProviderKey, now);
-            db.DeliveryAttempts.Add(attempt);
-            await db.SaveChangesAsync(ct);
-            calledAny = true;
-
-            var result = await CallProviderAsync(adapter, delivery, config, setting.ProviderTimeoutSeconds, ct);
-            var completedAt = clock.GetUtcNow();
-            var latency = (long)(completedAt - now).TotalMilliseconds;
-            attempt.Complete(result.Outcome, result.ProviderMessageId, result.ErrorCode, result.ErrorMessage, result.HttpStatus, completedAt);
-
-            if (result.Outcome is AttemptOutcome.Accepted or AttemptOutcome.RecipientRejected)
-                health.RecordSuccess(latency, completedAt);
-            else
-                health.RecordFailure(latency, result.ErrorMessage ?? result.ErrorCode ?? result.Outcome.ToString(), completedAt,
-                    circuit.FailureThreshold, TimeSpan.FromSeconds(circuit.OpenSeconds));
-
-            switch (result.Outcome)
-            {
-                case AttemptOutcome.Accepted:
-                    var synchronous = adapter.Descriptor.Supports(ProviderCapabilities.SynchronousDelivery);
-                    delivery.RecordAccepted(result.ProviderMessageId, synchronous, completedAt);
-                    await db.SaveChangesAsync(ct);
-                    logger.LogInformation("Delivery accepted by {Provider}", config.ProviderKey);
-                    return synchronous ? ProcessResult.Delivered : ProcessResult.Sent;
-
-                case AttemptOutcome.RecipientRejected:
-                    delivery.Fail($"{config.ProviderKey}: {result.ErrorCode} {result.ErrorMessage}".Trim(), completedAt);
-                    await db.SaveChangesAsync(ct);
-                    return ProcessResult.Failed;
-
-                case AttemptOutcome.Uncertain when adapter.Descriptor.Supports(ProviderCapabilities.IdempotencyKey):
-                    // Safe to retry the SAME provider: it will de-duplicate on our idempotency key.
-                    delivery.ScheduleRetry(index, chainExhausted: false,
-                        completedAt.Add(RetryPolicy.Backoff(delivery.RetryRound + 1, setting.BaseRetryDelaySeconds, setting.MaxRetryDelaySeconds)),
-                        $"{config.ProviderKey}: uncertain result, will retry with the same idempotency key.", completedAt);
-                    await db.SaveChangesAsync(ct);
-                    return ProcessResult.Retrying;
-
-                case AttemptOutcome.Uncertain:
-                    delivery.MarkUncertain($"{config.ProviderKey}: {result.ErrorMessage ?? "outcome unknown"}. Not failing over to avoid duplicates.", completedAt);
-                    await db.SaveChangesAsync(ct);
-                    logger.LogWarning("Delivery outcome uncertain on {Provider}", config.ProviderKey);
-                    return ProcessResult.Uncertain;
-
-                default:   // TransientFailure, ProviderFailure → fall back to the next provider now
-                    lastError = $"{config.ProviderKey}: {result.ErrorCode} {result.ErrorMessage}".Trim();
-                    await db.SaveChangesAsync(ct);
-                    logger.LogWarning("Provider {Provider} failed ({Outcome}); trying next provider", config.ProviderKey, result.Outcome);
-                    break;
-            }
-        }
-
-        // ---- every provider in the chain failed (or was skipped) in this round
-        now = clock.GetUtcNow();
-        if (delivery.AttemptsExhausted)
-        {
-            delivery.DeadLetter($"Max attempts ({delivery.MaxAttempts}) reached. Last error: {lastError}", now);
-            await db.SaveChangesAsync(ct);
-            return ProcessResult.DeadLettered;
-        }
-
-        var nextAt = now.Add(RetryPolicy.Backoff(delivery.RetryRound + 1, setting.BaseRetryDelaySeconds, setting.MaxRetryDelaySeconds));
-        delivery.ScheduleRetry(0, chainExhausted: calledAny, nextAt, lastError, now);
-        await db.SaveChangesAsync(ct);
-        return ProcessResult.Retrying;
+        return await RunChainAsync(delivery, setting, chain, ct);
     }
 
     /// <summary>Recovers a delivery whose worker died while holding the lease.</summary>
@@ -232,111 +101,142 @@ public sealed class DeliveryProcessor(
         logger.LogWarning("Recovered expired lease for delivery {DeliveryId}; new status {Status}", delivery.Id, delivery.Status);
     }
 
+    // ------------------------------------------------------------------ provider chain
+
+    private async Task<ProcessResult> RunChainAsync(NotificationDelivery delivery, TenantChannelSetting setting,
+        IReadOnlyList<ResolvedProvider> chain, CancellationToken ct)
+    {
+        var round = new RoundState(await db.DeliveryAttempts.CountAsync(a => a.DeliveryId == delivery.Id, ct));
+        var startIndex = delivery.ProviderIndex < chain.Count ? delivery.ProviderIndex : 0;
+
+        for (var index = startIndex; index < chain.Count; index++)
+        {
+            if (delivery.AttemptsExhausted) return await DeadLetterAsync(delivery, round.LastError, ct);
+
+            var (config, adapter) = (chain[index].Configuration, chain[index].Adapter);
+            var now = clock.GetUtcNow();
+            var permit = await circuitBreaker.RequestAsync(config, now, ct);
+            if (!permit.Allowed)
+            {
+                round.LastError = permit.Reason!;
+                db.DeliveryAttempts.Add(SkippedAttempt(delivery, round.NextAttemptNumber(), config, now, permit.Reason!));
+                continue;
+            }
+
+            var (attempt, result) = await CallAsync(delivery, config, adapter, setting, permit, round, ct);
+            var outcome = await ApplyOutcomeAsync(delivery, setting, config, adapter, index, attempt, result, ct);
+            if (outcome is not null) return outcome.Value;
+
+            round.LastError = $"{config.ProviderKey}: {result.ErrorCode} {result.ErrorMessage}".Trim();
+            logger.LogWarning("Provider {Provider} failed ({Outcome}); trying next provider", config.ProviderKey, result.Outcome);
+        }
+
+        return await RetryRoundAsync(delivery, setting, round, ct);
+    }
+
+    /// <summary>Write-ahead: the "call in flight" state is committed BEFORE calling the provider (crash recovery, T12).</summary>
+    private async Task<(DeliveryAttempt Attempt, NotificationResult Result)> CallAsync(NotificationDelivery delivery, TenantProviderConfiguration config,
+        INotificationProvider adapter, TenantChannelSetting setting, CircuitPermit permit, RoundState round, CancellationToken ct)
+    {
+        var startedAt = clock.GetUtcNow();
+        delivery.MarkCallInFlight(config.Id, config.ProviderKey, startedAt);
+        var attempt = new DeliveryAttempt(delivery.TenantId, delivery.Id, round.NextAttemptNumber(), config.Id, config.ProviderKey, startedAt);
+        db.DeliveryAttempts.Add(attempt);
+        await db.SaveChangesAsync(ct);
+        round.CalledAny = true;
+
+        var result = await callExecutor.ExecuteAsync(adapter, delivery, config, setting.ProviderTimeoutSeconds, ct);
+        var completedAt = clock.GetUtcNow();
+        attempt.Complete(result.Outcome, result.ProviderMessageId, result.ErrorCode, result.ErrorMessage, result.HttpStatus, completedAt);
+        if (result.Outcome is AttemptOutcome.Accepted or AttemptOutcome.Uncertain)
+            await costRecorder.RecordAsync(attempt, delivery, config, ct);   // Uncertain: the provider may have billed it
+
+        circuitBreaker.Record(permit, result.Outcome, result.ErrorMessage ?? result.ErrorCode,
+            (long)(completedAt - startedAt).TotalMilliseconds, completedAt);
+        return (attempt, result);
+    }
+
+    /// <summary>Final result for this delivery, or null when the next provider in the chain should be tried.</summary>
+    private async Task<ProcessResult?> ApplyOutcomeAsync(NotificationDelivery delivery, TenantChannelSetting setting, TenantProviderConfiguration config,
+        INotificationProvider adapter, int index, DeliveryAttempt attempt, NotificationResult result, CancellationToken ct)
+    {
+        var completedAt = attempt.CompletedAt ?? clock.GetUtcNow();
+        switch (result.Outcome)
+        {
+            case AttemptOutcome.Accepted:
+                var synchronous = adapter.Descriptor.Supports(ProviderCapabilities.SynchronousDelivery);
+                delivery.RecordAccepted(result.ProviderMessageId, synchronous, completedAt);
+                logger.LogInformation("Delivery accepted by {Provider}", config.ProviderKey);
+                return await SaveAsync(synchronous ? ProcessResult.Delivered : ProcessResult.Sent, ct);
+
+            case AttemptOutcome.RecipientRejected:
+                delivery.Fail($"{config.ProviderKey}: {result.ErrorCode} {result.ErrorMessage}".Trim(), completedAt);
+                return await SaveAsync(ProcessResult.Failed, ct);
+
+            case AttemptOutcome.Uncertain when adapter.Descriptor.Supports(ProviderCapabilities.IdempotencyKey):
+                // Safe to retry the SAME provider: it will de-duplicate on our idempotency key.
+                delivery.ScheduleRetry(index, chainExhausted: false, NextRetryAt(delivery, setting, completedAt),
+                    $"{config.ProviderKey}: uncertain result, will retry with the same idempotency key.", completedAt);
+                return await SaveAsync(ProcessResult.Retrying, ct);
+
+            case AttemptOutcome.Uncertain:
+                delivery.MarkUncertain($"{config.ProviderKey}: {result.ErrorMessage ?? "outcome unknown"}. Not failing over to avoid duplicates.", completedAt);
+                logger.LogWarning("Delivery outcome uncertain on {Provider}", config.ProviderKey);
+                return await SaveAsync(ProcessResult.Uncertain, ct);
+
+            default:   // TransientFailure, ProviderFailure → fall back to the next provider now
+                await db.SaveChangesAsync(ct);
+                return null;
+        }
+    }
+
+    /// <summary>Every provider in the chain failed (or was skipped) in this round.</summary>
+    private async Task<ProcessResult> RetryRoundAsync(NotificationDelivery delivery, TenantChannelSetting setting, RoundState round, CancellationToken ct)
+    {
+        if (delivery.AttemptsExhausted) return await DeadLetterAsync(delivery, round.LastError, ct);
+
+        var now = clock.GetUtcNow();
+        delivery.ScheduleRetry(0, chainExhausted: round.CalledAny, NextRetryAt(delivery, setting, now), round.LastError, now);
+        return await SaveAsync(ProcessResult.Retrying, ct);
+    }
+
+    private async Task<ProcessResult> DeadLetterAsync(NotificationDelivery delivery, string lastError, CancellationToken ct)
+    {
+        delivery.DeadLetter($"Max attempts ({delivery.MaxAttempts}) reached. Last error: {lastError}", clock.GetUtcNow());
+        return await SaveAsync(ProcessResult.DeadLettered, ct);
+    }
+
     // ------------------------------------------------------------------ helpers
 
-    private async Task<ProcessResult?> ApplyPreferencesAsync(NotificationDelivery delivery, Tenant tenant, DateTimeOffset now, CancellationToken ct)
+    private async Task<NotificationDelivery?> LoadLeasedDeliveryAsync(Guid deliveryId, CancellationToken ct)
     {
-        var userId = delivery.Recipient?.UserId;
-        if (userId is null) return null;
-
-        var pref = await db.UserPreferences.AsNoTracking().FirstOrDefaultAsync(p => p.UserId == userId, ct);
-        if (pref is null) return null;
-
-        var criticalOverride = delivery.Priority == NotificationPriority.Critical && tenant.CriticalOverridesUserPreferences && pref.AllowCriticalOverride;
-
-        if (!criticalOverride &&
-            (pref.DisabledChannelSet.Contains(delivery.Channel) || pref.DisabledTypeSet.Contains(delivery.Notification.NotificationType)))
-        {
-            delivery.Suppress("User opted out of this channel or notification type.", now);
-            return ProcessResult.Suppressed;
-        }
-
-        // Preferred channels: skip a non-preferred channel when the same notification also reaches this user on a
-        // preferred one. InApp is always kept (it is the user's record of the notification).
-        var preferred = pref.PreferredChannelSet;
-        if (!criticalOverride && preferred.Count > 0 && delivery.Channel != NotificationChannel.InApp && !preferred.Contains(delivery.Channel))
-        {
-            var preferredList = preferred.ToList();
-            var reachedOnPreferred = await db.Deliveries.AnyAsync(d =>
-                d.NotificationId == delivery.NotificationId && d.RecipientId == delivery.RecipientId && preferredList.Contains(d.Channel), ct);
-            if (reachedOnPreferred)
-            {
-                delivery.Suppress($"User prefers {string.Join(", ", preferredList)} for this notification.", now);
-                return ProcessResult.Suppressed;
-            }
-        }
-
-        // Quiet hours do not apply to the in-app inbox (it never interrupts the user).
-        if (!criticalOverride && delivery.Channel != NotificationChannel.InApp)
-        {
-            var resumeAt = QuietHoursEnd(pref, pref.TimeZoneId ?? tenant.TimeZoneId, now);
-            if (resumeAt is not null)
-            {
-                delivery.Defer(resumeAt.Value, $"Deferred by the user's quiet hours until {resumeAt:u}.", now);
-                return ProcessResult.Deferred;
-            }
-        }
-        return null;
+        // The worker does not know the tenant until the row is read.
+        using (tenantContext.BeginSystemScope())
+            return await db.Deliveries.Include(d => d.Notification).Include(d => d.Recipient).FirstOrDefaultAsync(d => d.Id == deliveryId, ct);
     }
 
-    internal static DateTimeOffset? QuietHoursEnd(NotificationUserPreference pref, string timeZoneId, DateTimeOffset nowUtc)
+    private async Task<ProcessResult> SaveAsync(ProcessResult result, CancellationToken ct)
     {
-        if (!TimeZoneInfo.TryFindSystemTimeZoneById(timeZoneId, out var tz)) tz = TimeZoneInfo.Utc;
-        var local = TimeZoneInfo.ConvertTime(nowUtc, tz);
-        var end = pref.QuietWindowEndIfInside(TimeOnly.FromDateTime(local.DateTime));
-        if (end is null) return null;
-
-        var endLocal = local.Date.Add(end.Value.ToTimeSpan());
-        if (endLocal <= local.DateTime) endLocal = endLocal.AddDays(1);
-        return new DateTimeOffset(endLocal, tz.GetUtcOffset(endLocal)).ToUniversalTime();
+        await db.SaveChangesAsync(ct);
+        return result;
     }
 
-    private async Task<NotificationResult> CallProviderAsync(INotificationProvider adapter, NotificationDelivery delivery,
-        TenantProviderConfiguration config, int timeoutSeconds, CancellationToken ct)
-    {
-        ProviderConfigurationContext context;
-        try
-        {
-            var secretsJson = protector.Unprotect(config.EncryptedSecrets, SecretBindings.ProviderConfig(config.Id));
-            context = new ProviderConfigurationContext(config.Id, config.TenantId,
-                JsonDocument.Parse(string.IsNullOrWhiteSpace(config.SettingsJson) ? "{}" : config.SettingsJson).RootElement,
-                JsonSerializer.Deserialize<Dictionary<string, string>>(secretsJson) ?? new(),
-                config.SenderIdentity);
-        }
-        catch (Exception ex)
-        {
-            // Nothing was sent: safe to fail over.
-            logger.LogError(ex, "Could not decrypt configuration {ConfigurationId}", config.Id);
-            return NotificationResult.ProviderFailure("secret_unreadable", "Provider secrets could not be decrypted.");
-        }
-
-        var message = new NotificationMessage(delivery.TenantId, delivery.NotificationId, delivery.Id, delivery.ProviderIdempotencyKey,
-            delivery.Channel, delivery.Notification.NotificationType, delivery.Priority, delivery.Recipient?.UserId, delivery.Address,
-            delivery.Subject, delivery.Body ?? string.Empty, context);
-
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
-        var sw = Stopwatch.StartNew();
-        try
-        {
-            return await adapter.SendAsync(message, timeout.Token);
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            // Our timeout fired: the request may already be at the provider.
-            return NotificationResult.Uncertain("timeout", $"No response from {adapter.ProviderName} within {timeoutSeconds}s ({sw.ElapsedMilliseconds} ms).");
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            logger.LogError(ex, "Adapter {Provider} threw unexpectedly", adapter.ProviderName);
-            return NotificationResult.Uncertain("adapter_exception", ex.GetType().Name + ": " + ex.Message);
-        }
-    }
+    private static DateTimeOffset NextRetryAt(NotificationDelivery delivery, TenantChannelSetting setting, DateTimeOffset from) =>
+        from.Add(RetryPolicy.Backoff(delivery.RetryRound + 1, setting.BaseRetryDelaySeconds, setting.MaxRetryDelaySeconds));
 
     private static DeliveryAttempt SkippedAttempt(NotificationDelivery delivery, int number, TenantProviderConfiguration config, DateTimeOffset now, string reason)
     {
         var attempt = new DeliveryAttempt(delivery.TenantId, delivery.Id, number, config.Id, config.ProviderKey, now);
         attempt.Complete(AttemptOutcome.Skipped, null, "circuit_open", reason, null, now);
         return attempt;
+    }
+
+    /// <summary>Mutable state of one pass over the provider chain.</summary>
+    private sealed class RoundState(int attemptsSoFar)
+    {
+        private int _attemptNumber = attemptsSoFar;
+        public string LastError { get; set; } = AllSkippedMessage;
+        public bool CalledAny { get; set; }
+        public int NextAttemptNumber() => ++_attemptNumber;
     }
 }

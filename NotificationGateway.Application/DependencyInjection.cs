@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using NotificationGateway.Application.Billing;
 using NotificationGateway.Application.Dispatching;
 using NotificationGateway.Application.Inbox;
 using NotificationGateway.Application.Notifications;
@@ -38,6 +39,12 @@ public static class DependencyInjection
         services.AddScoped<TenantDirectory>();
         services.AddScoped<TenantNotificationSettingsService>();
         services.AddScoped<AdminReportService>();
+        services.AddScoped<IDeliveryPreferenceGate, DeliveryPreferenceGate>();
+        services.AddScoped<IProviderCircuitBreaker, ProviderCircuitBreaker>();
+        services.AddScoped<IProviderCallExecutor, ProviderCallExecutor>();
+        services.AddScoped<IAttemptCostRecorder, AttemptCostRecorder>();
+        services.AddSingleton<IBillableUnitsPolicy, SmsSegmentPolicy>();
+        services.AddSingleton<IBillableUnitsCalculator, BillableUnitsCalculator>();
         services.AddScoped<DeliveryProcessor>();
         services.AddScoped<WebhookService>();
         services.AddScoped<InboxService>();
