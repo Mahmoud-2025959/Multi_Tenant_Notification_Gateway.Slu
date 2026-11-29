@@ -1,3 +1,4 @@
+using NotificationGateway.Application.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using NotificationGateway.Application.Abstractions;
@@ -35,8 +36,6 @@ public sealed class DeliveryProcessor(
     TimeProvider clock,
     ILogger<DeliveryProcessor> logger)
 {
-    private const string AllSkippedMessage = "All providers were skipped (circuit open).";
-
     public async Task<ProcessResult> ProcessAsync(Guid deliveryId, string workerId, CancellationToken ct)
     {
         var delivery = await LoadLeasedDeliveryAsync(deliveryId, ct);
@@ -45,7 +44,7 @@ public sealed class DeliveryProcessor(
 
         // From here on every query and write is constrained to the delivery's own tenant.
         using var tenantScope = tenantContext.BeginScope(delivery.TenantId);
-        using var logScope = logger.BeginScope(new Dictionary<string, object> { ["TenantId"] = delivery.TenantId, ["DeliveryId"] = delivery.Id });
+        using var logScope = logger.BeginScope(new Dictionary<string, object> { [LogProperties.TenantId] = delivery.TenantId, [LogProperties.DeliveryId] = delivery.Id });
 
         var now = clock.GetUtcNow();
         var tenant = await db.Tenants.AsNoTracking().FirstAsync(t => t.Id == delivery.TenantId, ct);
@@ -54,7 +53,7 @@ public sealed class DeliveryProcessor(
         // ---- tenant policy always wins
         if (!tenant.IsActive || setting is not { IsEnabled: true })
         {
-            delivery.Suppress(!tenant.IsActive ? "Tenant is inactive." : $"Channel {delivery.Channel} is disabled for the tenant.", now);
+            delivery.Suppress(!tenant.IsActive ? AppMessages.Reasons.TenantInactive.Format() : AppMessages.Reasons.ChannelDisabled.Format(delivery.Channel), now);
             return await SaveAsync(ProcessResult.Suppressed, ct);
         }
 
@@ -66,7 +65,7 @@ public sealed class DeliveryProcessor(
         var chain = await providerResolver.ResolveChainAsync(delivery.Channel, ct);
         if (chain.Count == 0)
         {
-            delivery.DeadLetter($"No active provider is configured for {delivery.Channel}.", now);
+            delivery.DeadLetter(AppMessages.Reasons.NoActiveProvider.Format(delivery.Channel), now);
             return await SaveAsync(ProcessResult.DeadLettered, ct);
         }
 
@@ -93,7 +92,7 @@ public sealed class DeliveryProcessor(
             // Close the dangling attempt row so history shows what happened.
             var dangling = await db.DeliveryAttempts.Where(a => a.DeliveryId == delivery.Id && a.Outcome == null).ToListAsync(ct);
             foreach (var a in dangling)
-                a.Complete(AttemptOutcome.Uncertain, null, "worker_crashed", "Worker stopped during the provider call.", null, now);
+                a.Complete(AttemptOutcome.Uncertain, null, AppMessages.Reasons.WorkerCrashed.Code, AppMessages.Reasons.WorkerCrashed.Format(), null, now);
         }
 
         delivery.RecoverExpiredLease(supportsIdempotency, now);
@@ -127,7 +126,7 @@ public sealed class DeliveryProcessor(
             var outcome = await ApplyOutcomeAsync(delivery, setting, config, adapter, index, attempt, result, ct);
             if (outcome is not null) return outcome.Value;
 
-            round.LastError = $"{config.ProviderKey}: {result.ErrorCode} {result.ErrorMessage}".Trim();
+            round.LastError = AppMessages.Reasons.ProviderError.Format(config.ProviderKey, result.ErrorCode, result.ErrorMessage).Trim();
             logger.LogWarning("Provider {Provider} failed ({Outcome}); trying next provider", config.ProviderKey, result.Outcome);
         }
 
@@ -170,17 +169,17 @@ public sealed class DeliveryProcessor(
                 return await SaveAsync(synchronous ? ProcessResult.Delivered : ProcessResult.Sent, ct);
 
             case AttemptOutcome.RecipientRejected:
-                delivery.Fail($"{config.ProviderKey}: {result.ErrorCode} {result.ErrorMessage}".Trim(), completedAt);
+                delivery.Fail(AppMessages.Reasons.ProviderError.Format(config.ProviderKey, result.ErrorCode, result.ErrorMessage).Trim(), completedAt);
                 return await SaveAsync(ProcessResult.Failed, ct);
 
             case AttemptOutcome.Uncertain when adapter.Descriptor.Supports(ProviderCapabilities.IdempotencyKey):
                 // Safe to retry the SAME provider: it will de-duplicate on our idempotency key.
                 delivery.ScheduleRetry(index, chainExhausted: false, NextRetryAt(delivery, setting, completedAt),
-                    $"{config.ProviderKey}: uncertain result, will retry with the same idempotency key.", completedAt);
+                    AppMessages.Reasons.UncertainRetrySameKey.Format(config.ProviderKey), completedAt);
                 return await SaveAsync(ProcessResult.Retrying, ct);
 
             case AttemptOutcome.Uncertain:
-                delivery.MarkUncertain($"{config.ProviderKey}: {result.ErrorMessage ?? "outcome unknown"}. Not failing over to avoid duplicates.", completedAt);
+                delivery.MarkUncertain(AppMessages.Reasons.UncertainNoFailover.Format(config.ProviderKey, result.ErrorMessage ?? (object)AppMessages.Phrases.OutcomeUnknown), completedAt);
                 logger.LogWarning("Delivery outcome uncertain on {Provider}", config.ProviderKey);
                 return await SaveAsync(ProcessResult.Uncertain, ct);
 
@@ -202,7 +201,7 @@ public sealed class DeliveryProcessor(
 
     private async Task<ProcessResult> DeadLetterAsync(NotificationDelivery delivery, string lastError, CancellationToken ct)
     {
-        delivery.DeadLetter($"Max attempts ({delivery.MaxAttempts}) reached. Last error: {lastError}", clock.GetUtcNow());
+        delivery.DeadLetter(AppMessages.Reasons.MaxAttemptsReached.Format(delivery.MaxAttempts, lastError), clock.GetUtcNow());
         return await SaveAsync(ProcessResult.DeadLettered, ct);
     }
 
@@ -227,7 +226,7 @@ public sealed class DeliveryProcessor(
     private static DeliveryAttempt SkippedAttempt(NotificationDelivery delivery, int number, TenantProviderConfiguration config, DateTimeOffset now, string reason)
     {
         var attempt = new DeliveryAttempt(delivery.TenantId, delivery.Id, number, config.Id, config.ProviderKey, now);
-        attempt.Complete(AttemptOutcome.Skipped, null, "circuit_open", reason, null, now);
+        attempt.Complete(AttemptOutcome.Skipped, null, AppMessages.Reasons.CircuitOpen.Code, reason, null, now);
         return attempt;
     }
 
@@ -235,7 +234,7 @@ public sealed class DeliveryProcessor(
     private sealed class RoundState(int attemptsSoFar)
     {
         private int _attemptNumber = attemptsSoFar;
-        public string LastError { get; set; } = AllSkippedMessage;
+        public string LastError { get; set; } = AppMessages.Reasons.AllProvidersSkipped.Format();
         public bool CalledAny { get; set; }
         public int NextAttemptNumber() => ++_attemptNumber;
     }

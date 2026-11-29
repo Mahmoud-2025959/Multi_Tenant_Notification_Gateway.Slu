@@ -13,9 +13,14 @@ public sealed class JwtOptions
 {
     public const string SectionName = "Jwt";
 
+    /// <summary>HMAC-SHA256 needs at least 256 bits of key.</summary>
+    public const int MinSigningKeyLength = 32;
+    public const string DefaultIssuer = "attendance-system";
+    public const string DefaultAudience = "notification-gateway";
+
     /// <summary>Must match the issuer of the Attendance System's tokens.</summary>
-    public string Issuer { get; set; } = "attendance-system";
-    public string Audience { get; set; } = "notification-gateway";
+    public string Issuer { get; set; } = DefaultIssuer;
+    public string Audience { get; set; } = DefaultAudience;
 
     /// <summary>Symmetric key shared with the token issuer (≥ 32 chars). In production comes from a secret store.</summary>
     public string SigningKey { get; set; } = string.Empty;

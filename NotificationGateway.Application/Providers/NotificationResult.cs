@@ -1,3 +1,4 @@
+using NotificationGateway.Domain.Common;
 using System.Text.Json;
 using NotificationGateway.Domain.Enums;
 
@@ -27,4 +28,18 @@ public sealed record NotificationResult(
 
     public static NotificationResult Uncertain(string code, string message) =>
         new(AttemptOutcome.Uncertain, null, code, message);
+
+    // Catalog overloads: the error code is the catalog code, the text is its English template.
+
+    public static NotificationResult Transient(CatalogMessage reason, int? httpStatus = null, params object?[] arguments) =>
+        Transient(reason.Code, reason.Format(arguments), httpStatus);
+
+    public static NotificationResult ProviderFailure(CatalogMessage reason, int? httpStatus = null, params object?[] arguments) =>
+        ProviderFailure(reason.Code, reason.Format(arguments), httpStatus);
+
+    public static NotificationResult RecipientRejected(CatalogMessage reason, int? httpStatus = null, params object?[] arguments) =>
+        RecipientRejected(reason.Code, reason.Format(arguments), httpStatus);
+
+    public static NotificationResult Uncertain(CatalogMessage reason, params object?[] arguments) =>
+        Uncertain(reason.Code, reason.Format(arguments));
 }

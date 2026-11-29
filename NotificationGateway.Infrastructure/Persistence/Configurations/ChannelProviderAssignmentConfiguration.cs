@@ -9,7 +9,7 @@ internal sealed class ChannelProviderAssignmentConfiguration : IEntityTypeConfig
 {
     public void Configure(EntityTypeBuilder<ChannelProviderAssignment> b)
     {
-        b.ToTable("ChannelProviderAssignments");
+        b.ToTable(DbSchema.Tables.ChannelProviderAssignments);
         b.HasKey(x => x.Id);
         b.Property(x => x.Id).ValueGeneratedNever();
         b.Property(x => x.Channel).HasConversion<string>().HasMaxLength(16);

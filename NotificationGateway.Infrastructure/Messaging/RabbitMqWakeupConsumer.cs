@@ -23,6 +23,8 @@ namespace NotificationGateway.Infrastructure.Messaging;
 public sealed class RabbitMqWakeupConsumer(RabbitMqConnection rabbit, DispatchSignal signal, ILogger<RabbitMqWakeupConsumer> logger) : BackgroundService
 {
     private const int MaxQueuedWakeups = 100;
+    private const int MaxQueueNameLength = 200;   // AMQP limit is 255 bytes
+    private const char QueueNameSeparator = '.';
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -39,17 +41,17 @@ public sealed class RabbitMqWakeupConsumer(RabbitMqConnection rabbit, DispatchSi
             IModel? channel = null;
             try
             {
-                connection = rabbit.CreateConnection($"notification-gateway-consumer-{Environment.MachineName}", automaticRecovery: false);
+                connection = rabbit.CreateConnection(RabbitMqOptions.ConsumerConnectionPrefix + Environment.MachineName, automaticRecovery: false);
                 channel = connection.CreateModel();
 
-                var queueName = $"{rabbit.Options.WakeupQueue}.{Environment.MachineName}.{Guid.NewGuid():N}";
-                if (queueName.Length > 200) queueName = queueName[..200];   // AMQP limit is 255 bytes
+                var queueName = string.Join(QueueNameSeparator, rabbit.Options.WakeupQueue, Environment.MachineName, Guid.NewGuid().ToString("N"));
+                if (queueName.Length > MaxQueueNameLength) queueName = queueName[..MaxQueueNameLength];   // AMQP limit is 255 bytes
                 channel.QueueDeclare(queueName, durable: false, exclusive: true, autoDelete: true, arguments: new Dictionary<string, object>
                 {
-                    ["x-max-length"] = MaxQueuedWakeups,
-                    ["x-overflow"] = "drop-head"
+                    [RabbitMqOptions.MaxLengthArgument] = MaxQueuedWakeups,
+                    [RabbitMqOptions.OverflowArgument] = RabbitMqOptions.DropHeadOverflow
                 });
-                channel.QueueBind(queueName, rabbit.Options.Exchange, "deliveries.#");
+                channel.QueueBind(queueName, rabbit.Options.Exchange, RabbitMqOptions.WakeupBindingKey);
 
                 // Completes when the channel or the connection goes away for any reason.
                 var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

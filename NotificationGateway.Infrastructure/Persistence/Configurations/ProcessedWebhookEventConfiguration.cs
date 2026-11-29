@@ -8,7 +8,7 @@ internal sealed class ProcessedWebhookEventConfiguration : IEntityTypeConfigurat
 {
     public void Configure(EntityTypeBuilder<ProcessedWebhookEvent> b)
     {
-        b.ToTable("ProcessedWebhookEvents");
+        b.ToTable(DbSchema.Tables.ProcessedWebhookEvents);
         b.HasKey(x => x.Id);
         b.Property(x => x.ProviderKey).HasMaxLength(64);
         b.Property(x => x.EventId).HasMaxLength(256);

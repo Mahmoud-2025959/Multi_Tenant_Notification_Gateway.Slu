@@ -1,3 +1,4 @@
+using NotificationGateway.Application.Common;
 using System.Text.Json;
 using NotificationGateway.Domain.Enums;
 
@@ -24,7 +25,7 @@ public interface INotificationProvider
     ProviderDescriptor Descriptor { get; }
 
     /// <summary>Validates a tenant's settings/secrets BEFORE they are saved (required fields, formats, SSRF-safe hosts).</summary>
-    IReadOnlyList<string> ValidateConfiguration(JsonElement settings, IReadOnlyDictionary<string, string> secrets);
+    IReadOnlyList<ValidationError> ValidateConfiguration(JsonElement settings, IReadOnlyDictionary<string, string> secrets);
 
     /// <summary>
     /// Sends one message. MUST NOT throw for expected provider errors: classify them into <see cref="NotificationResult"/>.

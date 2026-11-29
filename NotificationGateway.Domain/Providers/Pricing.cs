@@ -13,19 +13,19 @@ public static class Pricing
         if (costPerUnit is null)
         {
             if (!string.IsNullOrWhiteSpace(currency))
-                throw new DomainException("pricing.cost_required", "A currency was given without a cost per message.");
+                throw new DomainException(DomainMessages.Pricing.CostRequired);
             return (null, null);
         }
 
-        if (costPerUnit < 0) throw new DomainException("pricing.negative", "Cost per message cannot be negative.");
+        if (costPerUnit < 0) throw new DomainException(DomainMessages.Pricing.Negative);
         if (decimal.Round(costPerUnit.Value, 6) != costPerUnit.Value)
-            throw new DomainException("pricing.precision", "Cost per message supports at most 6 decimal places.");
+            throw new DomainException(DomainMessages.Pricing.Precision);
         if (string.IsNullOrWhiteSpace(currency))
-            throw new DomainException("pricing.currency_required", "Currency is required when a cost is set (e.g. EGP, USD).");
+            throw new DomainException(DomainMessages.Pricing.CurrencyRequired);
 
         var code = currency.Trim().ToUpperInvariant();
         if (code.Length != 3 || !code.All(char.IsAsciiLetterUpper))
-            throw new DomainException("pricing.currency_invalid", "Currency must be a 3-letter ISO 4217 code (e.g. EGP, USD).");
+            throw new DomainException(DomainMessages.Pricing.CurrencyInvalid);
         return (costPerUnit, code);
     }
 }

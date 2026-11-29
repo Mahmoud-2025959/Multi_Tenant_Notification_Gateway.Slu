@@ -23,11 +23,11 @@ internal static class ProviderHttp
         catch (OperationCanceledException) { throw; }   // the dispatcher turns its own timeout into Uncertain
         catch (HttpRequestException ex) when (ex.InnerException is SocketException)
         {
-            return (null, string.Empty, NotificationResult.Transient("connect_failed", ex.Message));   // never reached the provider
+            return (null, string.Empty, NotificationResult.Transient(ProviderErrorCodes.ConnectFailed, ex.Message));   // never reached the provider
         }
         catch (HttpRequestException ex)
         {
-            return (null, string.Empty, NotificationResult.Uncertain("connection_lost", ex.Message));    // may have reached it
+            return (null, string.Empty, NotificationResult.Uncertain(ProviderErrorCodes.ConnectionLost, ex.Message));    // may have reached it
         }
     }
 

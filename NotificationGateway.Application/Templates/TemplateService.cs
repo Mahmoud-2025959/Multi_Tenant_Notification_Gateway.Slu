@@ -11,12 +11,15 @@ namespace NotificationGateway.Application.Templates;
 /// <summary>Templates are versioned: "editing" creates version N+1 and deactivates older versions of the same key.</summary>
 public sealed class TemplateService(IApplicationDbContext db, ITenantContext tenant, TemplateResolver resolver, TimeProvider clock)
 {
+    /// <summary>Joins code/channel/language in the key shown when a template version is not found.</summary>
+    private const string KeySeparator = "/";
+
     private static readonly Dictionary<string, Func<IQueryable<NotificationTemplate>, bool, IQueryable<NotificationTemplate>>> TemplateSort = PagingExtensions.Fields(
-        ("code", PagingExtensions.By<NotificationTemplate, string>(t => t.Code)),
-        ("createdAt", PagingExtensions.By<NotificationTemplate, DateTimeOffset>(t => t.CreatedAt)),
-        ("version", PagingExtensions.By<NotificationTemplate, int>(t => t.Version)),
-        ("channel", PagingExtensions.By<NotificationTemplate, NotificationChannel>(t => t.Channel)),
-        ("language", PagingExtensions.By<NotificationTemplate, TemplateLanguage>(t => t.Language)));
+        (SortFields.Code, PagingExtensions.By<NotificationTemplate, string>(t => t.Code)),
+        (SortFields.CreatedAt, PagingExtensions.By<NotificationTemplate, DateTimeOffset>(t => t.CreatedAt)),
+        (SortFields.Version, PagingExtensions.By<NotificationTemplate, int>(t => t.Version)),
+        (SortFields.Channel, PagingExtensions.By<NotificationTemplate, NotificationChannel>(t => t.Channel)),
+        (SortFields.Language, PagingExtensions.By<NotificationTemplate, TemplateLanguage>(t => t.Language)));
 
     public async Task<PagedResult<TemplateDto>> ListAsync(TemplateListQuery q, CancellationToken ct)
     {
@@ -31,8 +34,8 @@ public sealed class TemplateService(IApplicationDbContext db, ITenantContext ten
         if (q.Language is not null) query = query.Where(t => t.Language == q.Language);
         switch (q.Scope?.Trim().ToLowerInvariant())
         {
-            case "shared": query = query.Where(t => t.TenantId == null); break;
-            case "tenant": query = query.Where(t => t.TenantId != null); break;
+            case TemplateScopes.Shared: query = query.Where(t => t.TenantId == null); break;
+            case TemplateScopes.Tenant: query = query.Where(t => t.TenantId != null); break;
         }
         if (q.Term is { } term)
             query = query.Where(t => t.Code.Contains(term) || t.Body.Contains(term) || (t.Subject != null && t.Subject.Contains(term)));
@@ -40,7 +43,7 @@ public sealed class TemplateService(IApplicationDbContext db, ITenantContext ten
         // Default order keeps versions of one template together, newest first.
         var ordered = q.SortBy is null
             ? query.OrderBy(t => t.Code).ThenBy(t => t.Channel).ThenBy(t => t.Language).ThenByDescending(t => t.Version)
-            : query.SortBy(q, TemplateSort, "code", defaultDescending: false);
+            : query.SortBy(q, TemplateSort, SortFields.Code, defaultDescending: false);
         return (await ordered.ToPagedAsync(q, ct)).Map(ToDto);
     }
 
@@ -51,7 +54,7 @@ public sealed class TemplateService(IApplicationDbContext db, ITenantContext ten
         Guard.MaxLength(request.Code, 128, nameof(request.Code));
         Guard.MaxLength(request.Subject, 512, nameof(request.Subject));
         if (request.Shared && !tenant.IsSystemAdmin)
-            throw new TenantAccessDeniedException("Only system administrators can create shared templates.");
+            throw new TenantAccessDeniedException(AppMessages.Access.SharedTemplatesAdminOnly);
 
         Guid? owner = request.Shared ? null : tenant.RequireTenantId();
         var code = request.Code.Trim().ToUpperInvariant();
@@ -72,7 +75,7 @@ public sealed class TemplateService(IApplicationDbContext db, ITenantContext ten
 
     public async Task SetActiveAsync(Guid id, bool active, CancellationToken ct)
     {
-        var template = await db.Templates.FirstOrDefaultAsync(t => t.Id == id, ct) ?? throw new NotFoundException("Template", id);
+        var template = await db.Templates.FirstOrDefaultAsync(t => t.Id == id, ct) ?? throw new NotFoundException(ResourceType.Template, id);
         if (active) template.Activate(); else template.Deactivate();
         await db.SaveChangesAsync(ct);
     }
@@ -82,7 +85,7 @@ public sealed class TemplateService(IApplicationDbContext db, ITenantContext ten
         var tenantId = tenant.RequireTenantId();
         var tenantRow = await db.Tenants.AsNoTracking().FirstAsync(t => t.Id == tenantId, ct);
         var template = await resolver.ResolveAsync(tenantId, request.Code, request.Channel, request.Language, tenantRow.DefaultLanguage, ct)
-                       ?? throw new NotFoundException("Template", $"{request.Code}/{request.Channel}/{request.Language}");
+                       ?? throw new NotFoundException(ResourceType.Template, string.Join(KeySeparator, request.Code, request.Channel, request.Language));
         return TemplateRenderer.Render(template, request.Data, request.Channel == NotificationChannel.Email);
     }
 

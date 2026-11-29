@@ -1,3 +1,4 @@
+using NotificationGateway.Application.Common;
 using NotificationGateway.Domain.Enums;
 
 namespace NotificationGateway.Application.Providers;
@@ -12,7 +13,7 @@ internal sealed class ProviderRegistry : IProviderRegistry
         foreach (var provider in providers)
         {
             if (!dict.TryAdd(provider.ProviderName, provider))
-                throw new InvalidOperationException($"Provider key '{provider.ProviderName}' is registered twice.");
+                throw new InvalidOperationException(AppMessages.Providers.RegisteredTwice.Format(provider.ProviderName));
         }
         _providers = dict;
     }
@@ -23,7 +24,7 @@ internal sealed class ProviderRegistry : IProviderRegistry
         _providers.TryGetValue(providerKey, out provider!);
 
     public INotificationProvider Get(string providerKey) =>
-        TryGet(providerKey, out var p) ? p : throw new KeyNotFoundException($"No adapter registered for provider '{providerKey}'.");
+        TryGet(providerKey, out var p) ? p : throw new KeyNotFoundException(AppMessages.Providers.NoAdapter.Format(providerKey));
 
     public IReadOnlyCollection<INotificationProvider> ForChannel(NotificationChannel channel) =>
         _providers.Values.Where(p => p.Channel == channel).ToList();

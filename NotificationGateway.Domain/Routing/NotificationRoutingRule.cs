@@ -22,7 +22,7 @@ public sealed class NotificationRoutingRule : Entity, ITenantOwned
         bool allowCallerOverride)
     {
         var list = channels.Distinct().ToList();
-        if (list.Count == 0) throw new DomainException("routing.channels_required", "A routing rule needs at least one channel.");
+        if (list.Count == 0) throw new DomainException(DomainMessages.Routing.ChannelsRequired);
 
         TenantId = tenantId;
         Name = name;
@@ -67,7 +67,7 @@ public sealed class NotificationRoutingRule : Entity, ITenantOwned
         IEnumerable<NotificationChannel> channels, int order, bool allowCallerOverride, bool isActive)
     {
         var list = channels.Distinct().ToList();
-        if (list.Count == 0) throw new DomainException("routing.channels_required", "A routing rule needs at least one channel.");
+        if (list.Count == 0) throw new DomainException(DomainMessages.Routing.ChannelsRequired);
         Name = name;
         NotificationType = string.IsNullOrWhiteSpace(notificationType) ? null : notificationType.Trim();
         MinPriority = minPriority;

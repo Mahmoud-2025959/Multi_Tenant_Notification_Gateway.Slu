@@ -1,3 +1,4 @@
+using NotificationGateway.Domain.Common;
 using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -24,7 +25,7 @@ public sealed class ProviderCallExecutor(ISecretProtector protector, ILogger<Pro
         TenantProviderConfiguration configuration, int timeoutSeconds, CancellationToken cancellationToken)
     {
         if (!TryBuildContext(configuration, out var context))
-            return NotificationResult.ProviderFailure("secret_unreadable", "Provider secrets could not be decrypted.");
+            return NotificationResult.ProviderFailure(AppMessages.Reasons.SecretsUnreadable.Code, AppMessages.Reasons.SecretsUnreadable.Format());
 
         var message = new NotificationMessage(delivery.TenantId, delivery.NotificationId, delivery.Id, delivery.ProviderIdempotencyKey,
             delivery.Channel, delivery.Notification.NotificationType, delivery.Priority, delivery.Recipient?.UserId, delivery.Address,
@@ -39,13 +40,13 @@ public sealed class ProviderCallExecutor(ISecretProtector protector, ILogger<Pro
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return NotificationResult.Uncertain("timeout",
-                $"No response from {adapter.ProviderName} within {timeoutSeconds}s ({stopwatch.ElapsedMilliseconds} ms).");
+            return NotificationResult.Uncertain(AppMessages.Reasons.ProviderTimeout.Code,
+                AppMessages.Reasons.ProviderTimeout.Format(adapter.ProviderName, timeoutSeconds, stopwatch.ElapsedMilliseconds));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogError(ex, "Adapter {Provider} threw unexpectedly", adapter.ProviderName);
-            return NotificationResult.Uncertain("adapter_exception", ex.GetType().Name + ": " + ex.Message);
+            return NotificationResult.Uncertain(AppMessages.Reasons.AdapterException.Code, AppMessages.Reasons.AdapterException.Format(ex.GetType().Name, ex.Message));
         }
     }
 
@@ -55,7 +56,7 @@ public sealed class ProviderCallExecutor(ISecretProtector protector, ILogger<Pro
         {
             var secretsJson = protector.Unprotect(configuration.EncryptedSecrets, SecretBindings.ProviderConfig(configuration.Id));
             context = new ProviderConfigurationContext(configuration.Id, configuration.TenantId,
-                JsonDocument.Parse(string.IsNullOrWhiteSpace(configuration.SettingsJson) ? "{}" : configuration.SettingsJson).RootElement,
+                JsonDocument.Parse(string.IsNullOrWhiteSpace(configuration.SettingsJson) ? DomainDefaults.EmptyJsonObject : configuration.SettingsJson).RootElement,
                 JsonSerializer.Deserialize<Dictionary<string, string>>(secretsJson) ?? new(),
                 configuration.SenderIdentity);
             return true;

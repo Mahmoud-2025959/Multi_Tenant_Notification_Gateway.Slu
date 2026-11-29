@@ -22,6 +22,8 @@ public sealed class OutboxRelayWorker(
     ILogger<OutboxRelayWorker> logger) : BackgroundService
 {
     private const int MaxBrokerAttempts = 10;
+    private const int RetryDelayStepSeconds = 5;
+    private const int MaxRetryDelaySeconds = 300;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -67,7 +69,7 @@ public sealed class OutboxRelayWorker(
                     }
                     else
                     {
-                        message.MarkFailed("Broker unavailable.", clock.GetUtcNow().AddSeconds(Math.Min(300, 5 * (message.Attempts + 1))));
+                        message.MarkFailed(InfrastructureMessages.BrokerUnavailable.Format(), clock.GetUtcNow().AddSeconds(Math.Min(MaxRetryDelaySeconds, RetryDelayStepSeconds * (message.Attempts + 1))));
                         signal.Notify();   // still wake the local dispatcher
                     }
                 }

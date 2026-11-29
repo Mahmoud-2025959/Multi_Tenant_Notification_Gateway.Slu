@@ -1,3 +1,5 @@
+using Multi_Tenant_Notification_Gateway.Realtime;
+using Multi_Tenant_Notification_Gateway.Middleware;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Multi_Tenant_Notification_Gateway.Localization;
@@ -11,11 +13,15 @@ namespace Multi_Tenant_Notification_Gateway.Auth;
 
 public static class AuthSetup
 {
+    /// <summary>Browsers cannot send headers on WebSockets/EventSource, so the token may come as <c>?access_token=</c>.</summary>
+    public const string AccessTokenQueryKey = "access_token";
+    private const string InvalidTokenChallenge = "Bearer error=\"invalid_token\"";
+
     public static IServiceCollection AddGatewayAuth(this IServiceCollection services, IConfiguration configuration)
     {
         var jwt = configuration.GetSection(JwtOptions.SectionName).Get<JwtOptions>() ?? new JwtOptions();
-        if (jwt.SigningKey.Length < 32)
-            throw new InvalidOperationException("Jwt:SigningKey must be configured (at least 32 characters).");
+        if (jwt.SigningKey.Length < JwtOptions.MinSigningKeyLength)
+            throw new InvalidOperationException(ApiMessages.Auth.SigningKeyMissing.Format());
         services.AddSingleton(jwt);
 
         services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
@@ -41,9 +47,9 @@ public static class AuthSetup
                     // Accepted on those two paths only, so tokens do not end up in URLs (and logs) anywhere else.
                     OnMessageReceived = ctx =>
                     {
-                        var token = ctx.Request.Query["access_token"];
+                        var token = ctx.Request.Query[AccessTokenQueryKey];
                         var path = ctx.HttpContext.Request.Path;
-                        if (!string.IsNullOrEmpty(token) && (path.StartsWithSegments("/hubs") || path.StartsWithSegments("/api/me/notifications/stream")))
+                        if (!string.IsNullOrEmpty(token) && (path.StartsWithSegments(RealtimeRoutes.HubsPrefix) || path.StartsWithSegments(RealtimeRoutes.Stream)))
                             ctx.Token = token;
                         return Task.CompletedTask;
                     },
@@ -53,25 +59,16 @@ public static class AuthSetup
                     {
                         ctx.HandleResponse();
                         if (ctx.Response.HasStarted) return;
-                        ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                        ctx.Response.Headers.WWWAuthenticate = ctx.AuthenticateFailure is null ? "Bearer" : "Bearer error=\"invalid_token\"";
-                        await ctx.Response.WriteAsJsonAsync(new ProblemDetails
-                        {
-                            Status = 401,
-                            Title = ApiMessages.Title("Unauthorized"),
-                            Detail = ApiMessages.Translate("Authentication is required.")
-                        }, (JsonSerializerOptions?)null, "application/problem+json");
+
+                        ctx.Response.Headers.WWWAuthenticate = ctx.AuthenticateFailure is null ? JwtBearerDefaults.AuthenticationScheme : InvalidTokenChallenge;
+                        await ProblemResponses.WriteAsync(ctx.HttpContext, StatusCodes.Status401Unauthorized, ApiMessages.Titles.Unauthorized,
+                            ProblemCodes.Unauthorized, ApiMessages.Auth.Required);
                     },
                     OnForbidden = async ctx =>
                     {
                         if (ctx.Response.HasStarted) return;
-                        ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
-                        await ctx.Response.WriteAsJsonAsync(new ProblemDetails
-                        {
-                            Status = 403,
-                            Title = ApiMessages.Title("Forbidden"),
-                            Detail = ApiMessages.Translate("Your role does not allow this action.")
-                        }, (JsonSerializerOptions?)null, "application/problem+json");
+                        await ProblemResponses.WriteAsync(ctx.HttpContext, StatusCodes.Status403Forbidden, ApiMessages.Titles.Forbidden,
+                            ProblemCodes.Forbidden, ApiMessages.Auth.RoleForbidden);
                     }
                 };
             });

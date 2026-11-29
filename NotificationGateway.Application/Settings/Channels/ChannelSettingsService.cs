@@ -10,7 +10,7 @@ namespace NotificationGateway.Application.Settings;
 public sealed class ChannelSettingsService(IApplicationDbContext db, ITenantContext tenant)
 {
     private static readonly Dictionary<string, Func<ChannelSettingDto, object?>> ChannelSort = PagingExtensions.Fields<Func<ChannelSettingDto, object?>>(
-        ("channel", c => c.Channel), ("isEnabled", c => c.IsEnabled), ("maxAttempts", c => c.MaxAttempts));
+        (SortFields.Channel, c => c.Channel), (SortFields.IsEnabled, c => c.IsEnabled), (SortFields.MaxAttempts, c => c.MaxAttempts));
 
     public async Task<IReadOnlyList<ChannelSettingDto>> ListAsync(CancellationToken ct)
     {
@@ -30,7 +30,7 @@ public sealed class ChannelSettingsService(IApplicationDbContext db, ITenantCont
         if (q.Term is { } term) items = items.Where(c => c.Channel.ToString().Has(term));
         if (q.IsEnabled is not null) items = items.Where(c => c.IsEnabled == q.IsEnabled);
         if (q.IsConfigured is not null) items = items.Where(c => c.IsConfigured == q.IsConfigured);
-        return items.SortBy(q, ChannelSort, "channel", defaultDescending: false).ToPaged(q);
+        return items.SortBy(q, ChannelSort, SortFields.Channel, defaultDescending: false).ToPaged(q);
     }
 
     public async Task<ChannelSettingDto> UpsertAsync(NotificationChannel channel, UpdateChannelSettingRequest request, CancellationToken ct)

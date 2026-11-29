@@ -9,7 +9,7 @@ internal sealed class TenantProviderConfigurationConfiguration : IEntityTypeConf
 {
     public void Configure(EntityTypeBuilder<TenantProviderConfiguration> b)
     {
-        b.ToTable("TenantProviderConfigurations");
+        b.ToTable(DbSchema.Tables.TenantProviderConfigurations);
         b.HasKey(x => x.Id);
         b.Property(x => x.Id).ValueGeneratedNever();
         b.Property(x => x.ProviderKey).HasMaxLength(64).IsRequired();

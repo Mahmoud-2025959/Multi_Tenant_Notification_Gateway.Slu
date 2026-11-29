@@ -8,7 +8,7 @@ internal sealed class NotificationProviderConfiguration : IEntityTypeConfigurati
 {
     public void Configure(EntityTypeBuilder<NotificationProvider> b)
     {
-        b.ToTable("NotificationProviders");
+        b.ToTable(DbSchema.Tables.NotificationProviders);
         b.HasKey(x => x.Key);
         b.Property(x => x.Key).HasMaxLength(64);
         b.Property(x => x.Channel).HasConversion<string>().HasMaxLength(16);

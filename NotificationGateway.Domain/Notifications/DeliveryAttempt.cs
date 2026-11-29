@@ -50,7 +50,7 @@ public sealed class DeliveryAttempt : Entity, ITenantOwned
     /// </summary>
     public void RecordCost(int billableUnits, decimal? unitCost, string? currency)
     {
-        if (billableUnits < 0) throw new DomainException("attempt.units", "Billable units cannot be negative.");
+        if (billableUnits < 0) throw new DomainException(DomainMessages.Attempt.NegativeUnits);
         BillableUnits = billableUnits;
         UnitCost = unitCost;
         CostCurrency = unitCost is null ? null : currency;
@@ -59,7 +59,7 @@ public sealed class DeliveryAttempt : Entity, ITenantOwned
 
     public void Complete(AttemptOutcome outcome, string? providerMessageId, string? errorCode, string? errorMessage, int? httpStatus, DateTimeOffset completedAt)
     {
-        if (Outcome is not null) throw new DomainException("attempt.already_completed", "Attempt already completed.");
+        if (Outcome is not null) throw new DomainException(DomainMessages.Attempt.AlreadyCompleted);
         Outcome = outcome;
         ProviderMessageId = providerMessageId;
         ErrorCode = errorCode;

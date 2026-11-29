@@ -13,6 +13,6 @@ public sealed class SignalRRealtimePublisher(IHubContext<NotificationHub> hub, R
     public async Task PublishToUserAsync(Guid tenantId, string userId, RealtimeMessage message, CancellationToken ct)
     {
         streams.Publish(tenantId, userId, message);
-        await hub.Clients.Group(NotificationHub.GroupFor(tenantId, userId)).SendAsync("notification", message, ct);
+        await hub.Clients.Group(NotificationHub.GroupFor(tenantId, userId)).SendAsync(RealtimeRoutes.NotificationEvent, message, ct);
     }
 }

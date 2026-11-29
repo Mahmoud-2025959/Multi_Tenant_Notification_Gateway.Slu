@@ -25,8 +25,8 @@ public sealed class TenantProviderConfiguration : Entity, IOptionallyTenantOwned
         string? senderIdentity,
         DateTimeOffset now)
     {
-        if (string.IsNullOrWhiteSpace(providerKey)) throw new DomainException("provider.key_required", "Provider key is required.");
-        if (string.IsNullOrWhiteSpace(name)) throw new DomainException("provider.name_required", "Configuration name is required.");
+        if (string.IsNullOrWhiteSpace(providerKey)) throw new DomainException(DomainMessages.Provider.KeyRequired);
+        if (string.IsNullOrWhiteSpace(name)) throw new DomainException(DomainMessages.Provider.NameRequired);
 
         TenantId = tenantId;
         ProviderKey = providerKey;
@@ -50,7 +50,7 @@ public sealed class TenantProviderConfiguration : Entity, IOptionallyTenantOwned
     public string Name { get; private set; } = default!;
 
     /// <summary>Non-secret JSON settings (validated by the adapter).</summary>
-    public string SettingsJson { get; private set; } = "{}";
+    public string SettingsJson { get; private set; } = DomainDefaults.EmptyJsonObject;
 
     /// <summary>Encrypted envelope: "v1:{keyId}:{base64(nonce|cipher|tag)}". Never returned by the API.</summary>
     public string EncryptedSecrets { get; private set; } = default!;
@@ -91,7 +91,7 @@ public sealed class TenantProviderConfiguration : Entity, IOptionallyTenantOwned
     /// </summary>
     public void RotateSecrets(string newEncryptedSecrets, DateTimeOffset now)
     {
-        if (string.IsNullOrWhiteSpace(newEncryptedSecrets)) throw new DomainException("provider.secret_required", "Secret envelope is required.");
+        if (string.IsNullOrWhiteSpace(newEncryptedSecrets)) throw new DomainException(DomainMessages.Provider.SecretRequired);
         EncryptedSecrets = newEncryptedSecrets;
         SecretVersion++;
         SecretsUpdatedAt = now;

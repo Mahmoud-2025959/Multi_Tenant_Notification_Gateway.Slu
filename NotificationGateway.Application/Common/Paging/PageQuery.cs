@@ -24,6 +24,9 @@ public class PageQuery
     /// <summary>Sort field name (endpoint specific, unknown names fall back to the default sort).</summary>
     public string? SortBy { get; set; }
 
+    public const string Ascending = "asc";
+    public const string Descending = "desc";
+
     /// <summary>"asc" or "desc" (default depends on the endpoint).</summary>
     public string? SortDir { get; set; }
 
@@ -33,5 +36,5 @@ public class PageQuery
 
     /// <summary>True for "desc", false for "asc", <paramref name="defaultDescending"/> when not given.</summary>
     public bool IsDescending(bool defaultDescending) =>
-        SortDir?.Trim().ToLowerInvariant() switch { "desc" => true, "asc" => false, _ => defaultDescending };
+        SortDir?.Trim().ToLowerInvariant() switch { Descending => true, Ascending => false, _ => defaultDescending };
 }

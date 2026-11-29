@@ -15,15 +15,16 @@ namespace NotificationGateway.Infrastructure.Providers;
 public sealed class InAppProvider(IServiceScopeFactory scopes, TimeProvider clock) : ProviderBase
 {
     public const string Key = "inapp";
+    public const string DisplayName = "In-app inbox";
     public override string ProviderName => Key;
     public override NotificationChannel Channel => NotificationChannel.InApp;
-    public override ProviderDescriptor Descriptor { get; } = new("In-app inbox",
+    public override ProviderDescriptor Descriptor { get; } = new(DisplayName,
         ProviderCapabilities.SynchronousDelivery | ProviderCapabilities.IdempotencyKey, Array.Empty<string>(), Array.Empty<string>());
 
     public override async Task<NotificationResult> SendAsync(NotificationMessage message, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(message.RecipientUserId))
-            return NotificationResult.RecipientRejected("no_user", "In-app notifications need a recipient userId.");
+            return NotificationResult.RecipientRejected(ProviderMessages.NoUser, null, NotificationChannel.InApp);
 
         // Own scope + own DbContext: the adapter is a singleton and must not share the dispatcher's unit of work.
         using var scope = scopes.CreateScope();
@@ -48,7 +49,7 @@ public sealed class InAppProvider(IServiceScopeFactory scopes, TimeProvider cloc
             var winner = await db.InAppNotifications.AsNoTracking().FirstOrDefaultAsync(n => n.DeliveryId == message.DeliveryId, ct);
             return winner is not null
                 ? NotificationResult.Accepted(winner.Id.ToString())
-                : NotificationResult.Transient("db_error", "Could not store the in-app notification.");
+                : NotificationResult.Transient(ProviderMessages.InAppStoreFailed);
         }
     }
 }

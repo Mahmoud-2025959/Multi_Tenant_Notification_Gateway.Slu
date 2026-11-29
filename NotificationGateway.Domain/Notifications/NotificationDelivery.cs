@@ -94,7 +94,7 @@ public sealed class NotificationDelivery : Entity, ITenantOwned
     public byte[] RowVersion { get; private set; } = Array.Empty<byte>();
 
     /// <summary>Stable key sent to providers that support idempotency, so a retry after an uncertain result is de-duplicated by the provider.</summary>
-    public string ProviderIdempotencyKey => $"ng-{Id:N}";
+    public string ProviderIdempotencyKey => $"{DomainDefaults.ProviderIdempotencyKeyPrefix}{Id:N}";
 
     public bool IsTerminal => Status is DeliveryStatus.Delivered or DeliveryStatus.Failed or DeliveryStatus.DeadLettered
         or DeliveryStatus.Suppressed or DeliveryStatus.Cancelled;
@@ -116,7 +116,7 @@ public sealed class NotificationDelivery : Entity, ITenantOwned
     public void StartProcessing(string workerId, DateTimeOffset now, TimeSpan lease)
     {
         if (Status is not (DeliveryStatus.Queued or DeliveryStatus.Retrying))
-            throw new DomainException("delivery.invalid_transition", $"Cannot start processing from {Status}.");
+            throw new DomainException(DomainMessages.Delivery.CannotStartProcessing, Status);
 
         Status = DeliveryStatus.Processing;
         LockedBy = workerId;
@@ -170,7 +170,7 @@ public sealed class NotificationDelivery : Entity, ITenantOwned
     public void MarkUncertain(string error, DateTimeOffset now)
     {
         if (Status is not (DeliveryStatus.Processing))
-            throw new DomainException("delivery.invalid_transition", $"Cannot mark uncertain from {Status}.");
+            throw new DomainException(DomainMessages.Delivery.CannotMarkUncertain, Status);
         Status = DeliveryStatus.Uncertain;
         LastError = Truncate(error);
         NextAttemptAt = null;
@@ -201,7 +201,7 @@ public sealed class NotificationDelivery : Entity, ITenantOwned
     public void Defer(DateTimeOffset until, string reason, DateTimeOffset now)
     {
         if (Status is not (DeliveryStatus.Queued or DeliveryStatus.Retrying or DeliveryStatus.Processing))
-            throw new DomainException("delivery.invalid_transition", $"Cannot defer from {Status}.");
+            throw new DomainException(DomainMessages.Delivery.CannotDefer, Status);
         Status = DeliveryStatus.Queued;
         NextAttemptAt = until;
         LastError = reason;
@@ -262,17 +262,17 @@ public sealed class NotificationDelivery : Entity, ITenantOwned
     public void RecoverExpiredLease(bool inFlightProviderSupportsIdempotency, DateTimeOffset now)
     {
         if (Status != DeliveryStatus.Processing || LockedUntil is null || LockedUntil > now)
-            throw new DomainException("delivery.lease_not_expired", "Lease has not expired.");
+            throw new DomainException(DomainMessages.Delivery.LeaseNotExpired);
 
         if (InFlightProviderConfigurationId is not null && !inFlightProviderSupportsIdempotency)
         {
-            MarkUncertain("Worker stopped while a provider call was in flight; outcome unknown.", now);
+            MarkUncertain(DomainMessages.Reasons.WorkerStoppedInFlight.Format(), now);
             return;
         }
 
         Status = DeliveryStatus.Retrying;
         NextAttemptAt = now;
-        LastError = "Recovered after worker lease expired.";
+        LastError = DomainMessages.Reasons.RecoveredAfterLeaseExpired.Format();
         ClearLease(now);
     }
 
@@ -280,7 +280,7 @@ public sealed class NotificationDelivery : Entity, ITenantOwned
     public void Requeue(DateTimeOffset now)
     {
         if (Status is not (DeliveryStatus.DeadLettered or DeliveryStatus.Failed or DeliveryStatus.Uncertain))
-            throw new DomainException("delivery.invalid_transition", $"Cannot requeue from {Status}.");
+            throw new DomainException(DomainMessages.Delivery.CannotRequeue, Status);
         Status = DeliveryStatus.Queued;
         AttemptCount = 0;
         ProviderIndex = 0;
@@ -293,7 +293,7 @@ public sealed class NotificationDelivery : Entity, ITenantOwned
     private void EnsureProcessing()
     {
         if (Status != DeliveryStatus.Processing)
-            throw new DomainException("delivery.not_processing", $"Delivery is {Status}, expected Processing.");
+            throw new DomainException(DomainMessages.Delivery.NotProcessing, Status);
     }
 
     private void ClearLease(DateTimeOffset now)

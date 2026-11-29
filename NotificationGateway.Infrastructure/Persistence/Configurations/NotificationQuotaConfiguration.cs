@@ -9,7 +9,7 @@ internal sealed class NotificationQuotaConfiguration : IEntityTypeConfiguration<
 {
     public void Configure(EntityTypeBuilder<NotificationQuota> b)
     {
-        b.ToTable("NotificationQuotas");
+        b.ToTable(DbSchema.Tables.NotificationQuotas);
         b.HasKey(x => x.Id);
         b.Property(x => x.Id).ValueGeneratedNever();
         b.Property(x => x.Channel).HasConversion<string>().HasMaxLength(16);

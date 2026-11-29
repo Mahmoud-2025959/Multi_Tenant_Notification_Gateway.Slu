@@ -12,7 +12,7 @@ public sealed class Tenant : Entity
 
     public Tenant(string code, string name, TemplateLanguage defaultLanguage, string timeZoneId)
     {
-        if (string.IsNullOrWhiteSpace(code)) throw new DomainException("tenant.code_required", "Tenant code is required.");
+        if (string.IsNullOrWhiteSpace(code)) throw new DomainException(DomainMessages.Tenant.CodeRequired);
         Code = code.Trim().ToLowerInvariant();
         Name = name;
         DefaultLanguage = defaultLanguage;
@@ -26,7 +26,7 @@ public sealed class Tenant : Entity
     public string Name { get; private set; } = default!;
     public bool IsActive { get; private set; }
     public TemplateLanguage DefaultLanguage { get; private set; }
-    public string TimeZoneId { get; private set; } = "Africa/Cairo";
+    public string TimeZoneId { get; private set; } = DomainDefaults.TimeZoneId;
 
     /// <summary>When true, Critical notifications bypass user opt-outs and quiet hours (but never a disabled tenant channel).</summary>
     public bool CriticalOverridesUserPreferences { get; private set; } = true;
@@ -41,7 +41,7 @@ public sealed class Tenant : Entity
 
     public void UpdatePolicies(bool criticalOverrides, QuotaExceededPolicy quotaPolicy, int requestsPerMinute, TemplateLanguage defaultLanguage, string timeZoneId)
     {
-        if (requestsPerMinute <= 0) throw new DomainException("tenant.rate_limit_invalid", "RequestsPerMinute must be positive.");
+        if (requestsPerMinute <= 0) throw new DomainException(DomainMessages.Tenant.RateLimitInvalid);
         CriticalOverridesUserPreferences = criticalOverrides;
         QuotaExceededPolicy = quotaPolicy;
         RequestsPerMinute = requestsPerMinute;

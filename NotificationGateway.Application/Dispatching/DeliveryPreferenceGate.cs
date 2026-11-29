@@ -1,3 +1,4 @@
+using NotificationGateway.Application.Common;
 using Microsoft.EntityFrameworkCore;
 using NotificationGateway.Application.Abstractions;
 using NotificationGateway.Domain.Enums;
@@ -25,20 +26,20 @@ public sealed class DeliveryPreferenceGate(IApplicationDbContext db) : IDelivery
 
         if (IsOptedOut(delivery, preference))
         {
-            delivery.Suppress("User opted out of this channel or notification type.", now);
+            delivery.Suppress(AppMessages.Reasons.UserOptedOut.Format(), now);
             return ProcessResult.Suppressed;
         }
 
         if (await IsCoveredByPreferredChannelAsync(delivery, preference, cancellationToken))
         {
-            delivery.Suppress($"User prefers {string.Join(", ", preference.PreferredChannelSet)} for this notification.", now);
+            delivery.Suppress(AppMessages.Reasons.UserPrefersOtherChannels.Format(string.Join(MessageFormatting.ListSeparator, preference.PreferredChannelSet)), now);
             return ProcessResult.Suppressed;
         }
 
         if (delivery.Channel != NotificationChannel.InApp &&
             QuietHoursEnd(preference, preference.TimeZoneId ?? tenant.TimeZoneId, now) is { } resumeAt)
         {
-            delivery.Defer(resumeAt, $"Deferred by the user's quiet hours until {resumeAt:u}.", now);
+            delivery.Defer(resumeAt, AppMessages.Reasons.QuietHours.Format(resumeAt), now);
             return ProcessResult.Deferred;
         }
 

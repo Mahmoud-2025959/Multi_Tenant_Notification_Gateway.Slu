@@ -183,7 +183,7 @@ public sealed class SsrfProtectionTests
         }), default);
 
         errors.Should().HaveCount(3);
-        errors.Should().Contain(e => e.Contains("baseUrl")).And.Contain(e => e.Contains("statusCallbackUrl")).And.Contain(e => e.Contains("host"));
+        errors.Should().Contain(e => e.Text.Contains("baseUrl")).And.Contain(e => e.Text.Contains("statusCallbackUrl")).And.Contain(e => e.Text.Contains("host"));
     }
 }
 

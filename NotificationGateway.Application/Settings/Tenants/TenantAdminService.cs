@@ -10,10 +10,10 @@ namespace NotificationGateway.Application.Settings;
 public sealed class TenantAdminService(IApplicationDbContext db)
 {
     private static readonly Dictionary<string, Func<IQueryable<Tenant>, bool, IQueryable<Tenant>>> TenantSort = PagingExtensions.Fields(
-        ("code", PagingExtensions.By<Tenant, string>(t => t.Code)),
-        ("name", PagingExtensions.By<Tenant, string>(t => t.Name)),
-        ("createdAt", PagingExtensions.By<Tenant, DateTimeOffset>(t => t.CreatedAt)),
-        ("isActive", PagingExtensions.By<Tenant, bool>(t => t.IsActive)));
+        (SortFields.Code, PagingExtensions.By<Tenant, string>(t => t.Code)),
+        (SortFields.Name, PagingExtensions.By<Tenant, string>(t => t.Name)),
+        (SortFields.CreatedAt, PagingExtensions.By<Tenant, DateTimeOffset>(t => t.CreatedAt)),
+        (SortFields.IsActive, PagingExtensions.By<Tenant, bool>(t => t.IsActive)));
 
     public async Task<PagedResult<TenantDto>> ListAsync(TenantListQuery q, CancellationToken ct)
     {
@@ -21,11 +21,11 @@ public sealed class TenantAdminService(IApplicationDbContext db)
         if (q.Term is { } term) query = query.Where(t => t.Code.Contains(term) || t.Name.Contains(term));
         if (q.IsActive is not null) query = query.Where(t => t.IsActive == q.IsActive);
         if (q.DefaultLanguage is not null) query = query.Where(t => t.DefaultLanguage == q.DefaultLanguage);
-        return (await query.SortBy(q, TenantSort, "code", defaultDescending: false).ToPagedAsync(q, ct)).Map(ToDto);
+        return (await query.SortBy(q, TenantSort, SortFields.Code, defaultDescending: false).ToPagedAsync(q, ct)).Map(ToDto);
     }
 
     public async Task<TenantDto> GetAsync(Guid id, CancellationToken ct) =>
-        ToDto(await db.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Id == id, ct) ?? throw new NotFoundException("Tenant", id));
+        ToDto(await db.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Id == id, ct) ?? throw new NotFoundException(ResourceType.Tenant, id));
 
     public async Task<TenantDto> CreateAsync(CreateTenantRequest request, CancellationToken ct)
     {
@@ -37,7 +37,7 @@ public sealed class TenantAdminService(IApplicationDbContext db)
 
         var code = request.Code.Trim().ToLowerInvariant();
         if (await db.Tenants.AnyAsync(t => t.Code == code, ct))
-            throw new ConflictException("tenant.code_taken", $"Tenant code '{code}' already exists.");
+            throw new ConflictException(AppMessages.Tenants.CodeTaken, code);
 
         var tenant = new Tenant(code, request.Name.Trim(), request.DefaultLanguage, request.TimeZoneId);
         db.Tenants.Add(tenant);
@@ -48,7 +48,7 @@ public sealed class TenantAdminService(IApplicationDbContext db)
     public async Task<TenantDto> UpdatePoliciesAsync(Guid id, UpdateTenantPoliciesRequest request, CancellationToken ct)
     {
         Guard.TimeZone(request.TimeZoneId, nameof(request.TimeZoneId));
-        var tenant = await db.Tenants.FirstOrDefaultAsync(t => t.Id == id, ct) ?? throw new NotFoundException("Tenant", id);
+        var tenant = await db.Tenants.FirstOrDefaultAsync(t => t.Id == id, ct) ?? throw new NotFoundException(ResourceType.Tenant, id);
         tenant.UpdatePolicies(request.CriticalOverridesUserPreferences, request.QuotaExceededPolicy, request.RequestsPerMinute,
             request.DefaultLanguage, request.TimeZoneId);
         await db.SaveChangesAsync(ct);
@@ -57,7 +57,7 @@ public sealed class TenantAdminService(IApplicationDbContext db)
 
     public async Task SetActiveAsync(Guid id, bool active, CancellationToken ct)
     {
-        var tenant = await db.Tenants.FirstOrDefaultAsync(t => t.Id == id, ct) ?? throw new NotFoundException("Tenant", id);
+        var tenant = await db.Tenants.FirstOrDefaultAsync(t => t.Id == id, ct) ?? throw new NotFoundException(ResourceType.Tenant, id);
         if (active) tenant.Activate(); else tenant.Deactivate();
         await db.SaveChangesAsync(ct);
     }

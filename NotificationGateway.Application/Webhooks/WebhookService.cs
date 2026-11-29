@@ -24,12 +24,18 @@ public sealed class WebhookService(
     TimeProvider clock,
     ILogger<WebhookService> logger)
 {
+    /// <summary>Meta's subscription handshake sends hub.mode=subscribe.</summary>
+    public const string SubscribeMode = "subscribe";
+
+    /// <summary>Random bytes in the public URL token and in a generated signing secret.</summary>
+    private const int PublicTokenBytes = 32;
+
     private readonly Dictionary<string, IProviderWebhookHandler> _handlers =
         handlers.ToDictionary(h => h.ProviderName, StringComparer.OrdinalIgnoreCase);
 
     public async Task<WebhookResult> HandleAsync(string providerKey, string publicToken, WebhookRequest request, CancellationToken ct)
     {
-        if (!_handlers.TryGetValue(providerKey, out var handler)) throw new NotFoundException("Webhook", providerKey);
+        if (!_handlers.TryGetValue(providerKey, out var handler)) throw new NotFoundException(ResourceType.Webhook, providerKey);
 
         NotificationWebhook? webhook;
         using (tenantContext.BeginSystemScope())
@@ -37,7 +43,7 @@ public sealed class WebhookService(
             webhook = await db.Webhooks.AsNoTracking()
                 .FirstOrDefaultAsync(w => w.PublicToken == publicToken && w.ProviderKey == providerKey && w.IsActive, ct);
         }
-        if (webhook is null) throw new NotFoundException("Webhook", "token");
+        if (webhook is null) throw new NotFoundException(ResourceType.Webhook, nameof(publicToken));
 
         using var tenantScope = tenantContext.BeginScope(webhook.TenantId);
         var now = clock.GetUtcNow();
@@ -45,7 +51,7 @@ public sealed class WebhookService(
         if (!VerifyWithAnySecret(handler, request, webhook, now))
         {
             logger.LogWarning("Rejected {Provider} callback with an invalid signature for webhook {WebhookId}", providerKey, webhook.Id);
-            throw new WebhookSignatureException("Invalid webhook signature.");
+            throw new WebhookSignatureException();
         }
 
         var receipts = handler.Parse(request);
@@ -70,7 +76,7 @@ public sealed class WebhookService(
             var changed = receipt.Status switch
             {
                 ReceiptStatus.Delivered => delivery.ConfirmDelivered(receipt.OccurredAt ?? now, now),
-                ReceiptStatus.Failed => delivery.ConfirmFailedByProvider(receipt.Reason ?? "Provider reported the message as undeliverable.", now),
+                ReceiptStatus.Failed => delivery.ConfirmFailedByProvider(receipt.Reason ?? AppMessages.Reasons.ProviderReportedUndeliverable.Format(), now),
                 _ => false
             };
             if (changed) applied++;
@@ -88,7 +94,7 @@ public sealed class WebhookService(
     public async Task<string?> VerifySubscriptionAsync(string providerKey, string publicToken, string? mode, string? verifyToken, string? challenge,
         CancellationToken ct)
     {
-        if (mode != "subscribe" || string.IsNullOrEmpty(challenge) || verifyToken != publicToken) return null;
+        if (mode != SubscribeMode || string.IsNullOrEmpty(challenge) || verifyToken != publicToken) return null;
         using var systemScope = tenantContext.BeginSystemScope();
         var exists = await db.Webhooks.AsNoTracking().AnyAsync(w => w.PublicToken == publicToken && w.ProviderKey == providerKey && w.IsActive, ct);
         return exists ? challenge : null;
@@ -105,9 +111,9 @@ public sealed class WebhookService(
     // ------------------------------------------------------------------ registration (tenant admin)
 
     private static readonly Dictionary<string, Func<IQueryable<NotificationWebhook>, bool, IQueryable<NotificationWebhook>>> WebhookSort = PagingExtensions.Fields(
-        ("createdAt", PagingExtensions.By<NotificationWebhook, DateTimeOffset>(w => w.CreatedAt)),
-        ("providerKey", PagingExtensions.By<NotificationWebhook, string>(w => w.ProviderKey)),
-        ("isActive", PagingExtensions.By<NotificationWebhook, bool>(w => w.IsActive)));
+        (SortFields.CreatedAt, PagingExtensions.By<NotificationWebhook, DateTimeOffset>(w => w.CreatedAt)),
+        (SortFields.ProviderKey, PagingExtensions.By<NotificationWebhook, string>(w => w.ProviderKey)),
+        (SortFields.IsActive, PagingExtensions.By<NotificationWebhook, bool>(w => w.IsActive)));
 
     public async Task<PagedResult<WebhookRegistrationDto>> ListAsync(WebhookListQuery q, CancellationToken ct)
     {
@@ -116,7 +122,7 @@ public sealed class WebhookService(
         if (q.IsActive is not null) query = query.Where(w => w.IsActive == q.IsActive);
         if (q.ProviderConfigurationId is not null) query = query.Where(w => w.ProviderConfigurationId == q.ProviderConfigurationId);
         if (q.Term is { } term) query = query.Where(w => w.ProviderKey.Contains(term));
-        var page = await query.SortBy(q, WebhookSort, "createdAt", defaultDescending: false).ToPagedAsync(q, ct);
+        var page = await query.SortBy(q, WebhookSort, SortFields.CreatedAt, defaultDescending: false).ToPagedAsync(q, ct);
         return page.Map(w => new WebhookRegistrationDto(w.Id, w.ProviderConfigurationId, w.ProviderKey, Path(w), w.IsActive, w.CreatedAt));
     }
 
@@ -124,12 +130,12 @@ public sealed class WebhookService(
     {
         var tenantId = tenantContext.RequireTenantId();
         var config = await db.ProviderConfigurations.AsNoTracking().FirstOrDefaultAsync(c => c.Id == request.ProviderConfigurationId, ct)
-                     ?? throw new NotFoundException("ProviderConfiguration", request.ProviderConfigurationId);
+                     ?? throw new NotFoundException(ResourceType.ProviderConfiguration, request.ProviderConfigurationId);
         if (!_handlers.ContainsKey(config.ProviderKey))
-            throw RequestValidationException.For("ProviderConfigurationId", $"Provider '{config.ProviderKey}' does not send delivery receipts.");
+            throw RequestValidationException.For(nameof(request.ProviderConfigurationId), AppMessages.Webhooks.NoReceipts, config.ProviderKey);
 
-        var secret = string.IsNullOrWhiteSpace(request.SigningSecret) ? RandomToken(32) : request.SigningSecret.Trim();
-        var webhook = new NotificationWebhook(tenantId, config.Id, config.ProviderKey, RandomToken(32), "pending", clock.GetUtcNow());
+        var secret = string.IsNullOrWhiteSpace(request.SigningSecret) ? RandomToken(PublicTokenBytes) : request.SigningSecret.Trim();
+        var webhook = new NotificationWebhook(tenantId, config.Id, config.ProviderKey, RandomToken(PublicTokenBytes), MessageFormatting.PendingSecret, clock.GetUtcNow());
         // Bind the envelope to the webhook id so it cannot be copied to another webhook row.
         webhook.RotateSecret(protector.Protect(secret, SecretBindings.Webhook(webhook.Id)), TimeSpan.Zero, clock.GetUtcNow());
 
@@ -140,8 +146,8 @@ public sealed class WebhookService(
 
     public async Task<WebhookSecretDto> RotateSecretAsync(Guid id, RotateWebhookSecretRequest request, CancellationToken ct)
     {
-        var webhook = await db.Webhooks.FirstOrDefaultAsync(w => w.Id == id, ct) ?? throw new NotFoundException("Webhook", id);
-        var secret = string.IsNullOrWhiteSpace(request.SigningSecret) ? RandomToken(32) : request.SigningSecret.Trim();
+        var webhook = await db.Webhooks.FirstOrDefaultAsync(w => w.Id == id, ct) ?? throw new NotFoundException(ResourceType.Webhook, id);
+        var secret = string.IsNullOrWhiteSpace(request.SigningSecret) ? RandomToken(PublicTokenBytes) : request.SigningSecret.Trim();
         webhook.RotateSecret(protector.Protect(secret, SecretBindings.Webhook(webhook.Id)),
             TimeSpan.FromMinutes(Math.Clamp(request.GracePeriodMinutes, 0, 7 * 24 * 60)), clock.GetUtcNow());
         await db.SaveChangesAsync(ct);
@@ -150,12 +156,12 @@ public sealed class WebhookService(
 
     public async Task DeactivateAsync(Guid id, CancellationToken ct)
     {
-        var webhook = await db.Webhooks.FirstOrDefaultAsync(w => w.Id == id, ct) ?? throw new NotFoundException("Webhook", id);
+        var webhook = await db.Webhooks.FirstOrDefaultAsync(w => w.Id == id, ct) ?? throw new NotFoundException(ResourceType.Webhook, id);
         webhook.Deactivate();
         await db.SaveChangesAsync(ct);
     }
 
-    private static string Path(NotificationWebhook w) => $"/api/webhooks/{w.ProviderKey}/{w.PublicToken}";
+    private static string Path(NotificationWebhook w) => $"/{WebhookRoutes.Base}/{w.ProviderKey}/{w.PublicToken}";
 
     private static string RandomToken(int bytes) =>
         Convert.ToBase64String(RandomNumberGenerator.GetBytes(bytes)).TrimEnd('=').Replace('+', '-').Replace('/', '_');

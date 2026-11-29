@@ -14,14 +14,14 @@ public sealed class AdminReportService(IApplicationDbContext db, ITenantContext 
         IEnumerable<TenantUsageRow> rows = await TenantUsageAsync(from, to, ct);
         if (q.Term is { } term) rows = rows.Where(r => r.TenantCode.Has(term));
         var sort = PagingExtensions.Fields<Func<TenantUsageRow, object?>>(
-            ("deliveries", r => r.Deliveries), ("notifications", r => r.Notifications), ("delivered", r => r.Delivered),
-            ("failed", r => r.Failed), ("deadLettered", r => r.DeadLettered), ("tenantCode", r => r.TenantCode));
-        return rows.SortBy(q, sort, "deliveries", defaultDescending: true).ToPaged(q);
+            (SortFields.Deliveries, r => r.Deliveries), (SortFields.Notifications, r => r.Notifications), (SortFields.Delivered, r => r.Delivered),
+            (SortFields.Failed, r => r.Failed), (SortFields.DeadLettered, r => r.DeadLettered), (SortFields.TenantCode, r => r.TenantCode));
+        return rows.SortBy(q, sort, SortFields.Deliveries, defaultDescending: true).ToPaged(q);
     }
 
     public async Task<IReadOnlyList<TenantUsageRow>> TenantUsageAsync(DateTimeOffset from, DateTimeOffset to, CancellationToken ct)
     {
-        if (!tenant.IsSystemAdmin) throw new TenantAccessDeniedException("System administrators only.");
+        if (!tenant.IsSystemAdmin) throw new TenantAccessDeniedException(AppMessages.Access.SystemAdminOnly);
         using var systemScope = tenant.BeginSystemScope();
 
         var rows = await db.Deliveries.AsNoTracking()
@@ -39,7 +39,7 @@ public sealed class AdminReportService(IApplicationDbContext db, ITenantContext 
             .ToListAsync(ct);
         var codes = await db.Tenants.AsNoTracking().ToDictionaryAsync(t => t.Id, t => t.Code, ct);
 
-        return rows.Select(r => new TenantUsageRow(r.TenantId, codes.GetValueOrDefault(r.TenantId, "?"), r.Notifications, r.Deliveries,
+        return rows.Select(r => new TenantUsageRow(r.TenantId, codes.GetValueOrDefault(r.TenantId, MessageFormatting.UnknownValue), r.Notifications, r.Deliveries,
             r.Delivered, r.Failed, r.DeadLettered)).OrderByDescending(r => r.Deliveries).ToList();
     }
 }

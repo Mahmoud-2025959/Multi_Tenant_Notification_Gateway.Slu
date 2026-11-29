@@ -31,15 +31,15 @@ public sealed class NotificationsController(
     [EnableRateLimiting(RateLimitSetup.TenantSendPolicy)]
     public async Task<ActionResult<SendNotificationResponse>> Send(
         SendNotificationRequest request,
-        [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey,
+        [FromHeader(Name = HttpHeaderNames.IdempotencyKey)] string? idempotencyKey,
         CancellationToken ct)
     {
         await tenants.EnsureIsCurrentAsync(request.TenantId, tenantContext, ct);
         if (!string.IsNullOrWhiteSpace(idempotencyKey) && !string.IsNullOrWhiteSpace(request.IdempotencyKey) && idempotencyKey != request.IdempotencyKey)
-            throw RequestValidationException.For("IdempotencyKey", "Header and body idempotency keys differ.");
+            throw RequestValidationException.For(ValidationFields.IdempotencyKey, AppMessages.Idempotency.HeaderBodyMismatch);
 
         var response = await orchestrator.SendAsync(request with { IdempotencyKey = request.IdempotencyKey ?? idempotencyKey }, ct);
-        if (response.Replayed) Response.Headers["Idempotent-Replayed"] = "true";
+        if (response.Replayed) Response.Headers[HttpHeaderNames.IdempotentReplayed] = bool.TrueString.ToLowerInvariant();
         return AcceptedAtAction(nameof(Get), new { id = response.NotificationId }, response);
     }
 

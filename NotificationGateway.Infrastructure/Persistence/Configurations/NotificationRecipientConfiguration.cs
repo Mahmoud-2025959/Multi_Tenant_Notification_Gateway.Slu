@@ -8,7 +8,7 @@ internal sealed class NotificationRecipientConfiguration : IEntityTypeConfigurat
 {
     public void Configure(EntityTypeBuilder<NotificationRecipient> b)
     {
-        b.ToTable("NotificationRecipients");
+        b.ToTable(DbSchema.Tables.NotificationRecipients);
         b.HasKey(x => x.Id);
         b.Property(x => x.Id).ValueGeneratedNever();
         b.HasAlternateKey(x => new { x.TenantId, x.Id });

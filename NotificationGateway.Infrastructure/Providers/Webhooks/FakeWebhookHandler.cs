@@ -19,14 +19,37 @@ public sealed class FakeWebhookHandler(NotificationChannel channel) : IProviderW
 
     public static readonly TimeSpan MaxClockSkew = TimeSpan.FromMinutes(5);
 
+    public const string SignatureHeader = "X-Fake-Signature";
+    public const string TimestampHeader = "X-Fake-Timestamp";
+    private const string SignedPayloadFormat = "{0}.{1}";
+
+    /// <summary>JSON fields of the fake receipt body.</summary>
+    public static class Json
+    {
+        public const string Events = "events";
+        public const string EventId = "eventId";
+        public const string ProviderMessageId = "providerMessageId";
+        public const string Status = "status";
+        public const string Reason = "reason";
+    }
+
+    /// <summary>Values of "status".</summary>
+    public static class Statuses
+    {
+        public const string Delivered = "delivered";
+        public const string Failed = "failed";
+        public const string Undelivered = "undelivered";
+        public const string Bounced = "bounced";
+    }
+
     public bool Verify(WebhookRequest request, string signingSecret)
     {
-        var header = request.Header("X-Fake-Signature");
-        var timestamp = request.Header("X-Fake-Timestamp");
+        var header = request.Header(SignatureHeader);
+        var timestamp = request.Header(TimestampHeader);
         if (string.IsNullOrWhiteSpace(header) || !long.TryParse(timestamp, out var unix)) return false;
         if (Math.Abs(DateTimeOffset.UtcNow.ToUnixTimeSeconds() - unix) > MaxClockSkew.TotalSeconds) return false;
 
-        var expected = HMACSHA256.HashData(Encoding.UTF8.GetBytes(signingSecret), Encoding.UTF8.GetBytes($"{timestamp}.{request.Body}"));
+        var expected = HMACSHA256.HashData(Encoding.UTF8.GetBytes(signingSecret), Encoding.UTF8.GetBytes(string.Format(SignedPayloadFormat, timestamp, request.Body)));
         try { return CryptographicOperations.FixedTimeEquals(expected, Convert.FromHexString(header)); }
         catch (FormatException) { return false; }
     }
@@ -34,20 +57,20 @@ public sealed class FakeWebhookHandler(NotificationChannel channel) : IProviderW
     public IReadOnlyList<ProviderReceipt> Parse(WebhookRequest request)
     {
         using var doc = JsonDocument.Parse(request.Body);
-        if (!doc.RootElement.TryGetProperty("events", out var events)) return Array.Empty<ProviderReceipt>();
+        if (!doc.RootElement.TryGetProperty(Json.Events, out var events)) return Array.Empty<ProviderReceipt>();
         return events.EnumerateArray().Select(e => new ProviderReceipt(
-            e.GetProperty("eventId").GetString()!,
-            e.GetProperty("providerMessageId").GetString()!,
-            (e.GetProperty("status").GetString() ?? "").ToLowerInvariant() switch
+            e.GetProperty(Json.EventId).GetString()!,
+            e.GetProperty(Json.ProviderMessageId).GetString()!,
+            (e.GetProperty(Json.Status).GetString() ?? string.Empty).ToLowerInvariant() switch
             {
-                "delivered" => ReceiptStatus.Delivered,
-                "failed" or "undelivered" or "bounced" => ReceiptStatus.Failed,
+                Statuses.Delivered => ReceiptStatus.Delivered,
+                Statuses.Failed or Statuses.Undelivered or Statuses.Bounced => ReceiptStatus.Failed,
                 _ => ReceiptStatus.Other
             },
-            e.TryGetProperty("reason", out var r) ? r.GetString() : null,
+            e.TryGetProperty(Json.Reason, out var r) ? r.GetString() : null,
             null)).ToList();
     }
 
     public static string Sign(string secret, string body, long unixTimestamp) =>
-        Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), Encoding.UTF8.GetBytes($"{unixTimestamp}.{body}")));
+        Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), Encoding.UTF8.GetBytes(string.Format(SignedPayloadFormat, unixTimestamp, body))));
 }

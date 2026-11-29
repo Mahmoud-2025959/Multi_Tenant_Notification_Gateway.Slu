@@ -26,8 +26,8 @@ public sealed class Notification : Entity, ITenantOwned
         string? requestedBy,
         DateTimeOffset now)
     {
-        if (string.IsNullOrWhiteSpace(notificationType)) throw new DomainException("notification.type_required", "Notification type is required.");
-        if (string.IsNullOrWhiteSpace(templateCode)) throw new DomainException("notification.template_required", "Template code is required.");
+        if (string.IsNullOrWhiteSpace(notificationType)) throw new DomainException(DomainMessages.Notification.TypeRequired);
+        if (string.IsNullOrWhiteSpace(templateCode)) throw new DomainException(DomainMessages.Notification.TemplateRequired);
 
         TenantId = tenantId;
         IdempotencyKey = string.IsNullOrWhiteSpace(idempotencyKey) ? null : idempotencyKey.Trim();
@@ -53,7 +53,7 @@ public sealed class Notification : Entity, ITenantOwned
     public NotificationPriority Priority { get; private set; }
 
     /// <summary>Placeholder values supplied by the caller (JSON object).</summary>
-    public string DataJson { get; private set; } = "{}";
+    public string DataJson { get; private set; } = DomainDefaults.EmptyJsonObject;
     public string? CorrelationId { get; private set; }
     public string? RequestedBy { get; private set; }
     public DateTimeOffset CreatedAt { get; private set; }
@@ -73,7 +73,7 @@ public sealed class Notification : Entity, ITenantOwned
     public NotificationDelivery AddDelivery(NotificationRecipient recipient, NotificationChannel channel, int maxAttempts, DateTimeOffset now)
     {
         if (_deliveries.Any(d => d.RecipientId == recipient.Id && d.Channel == channel))
-            throw new DomainException("notification.duplicate_delivery", $"Channel {channel} already added for this recipient.");
+            throw new DomainException(DomainMessages.Notification.DuplicateDelivery, channel);
 
         var delivery = new NotificationDelivery(TenantId, Id, recipient.Id, channel, Priority, maxAttempts, now);
         _deliveries.Add(delivery);

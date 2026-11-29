@@ -8,7 +8,7 @@ internal sealed class DeliveryAttemptConfiguration : IEntityTypeConfiguration<De
 {
     public void Configure(EntityTypeBuilder<DeliveryAttempt> b)
     {
-        b.ToTable("NotificationDeliveryAttempts");
+        b.ToTable(DbSchema.Tables.NotificationDeliveryAttempts);
         b.HasKey(x => x.Id);
         b.Property(x => x.Id).ValueGeneratedNever();
         b.Property(x => x.ProviderKey).HasMaxLength(64);

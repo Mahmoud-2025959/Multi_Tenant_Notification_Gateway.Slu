@@ -8,7 +8,7 @@ internal sealed class ProviderHealthConfiguration : IEntityTypeConfiguration<Pro
 {
     public void Configure(EntityTypeBuilder<ProviderHealth> b)
     {
-        b.ToTable("ProviderHealth");
+        b.ToTable(DbSchema.Tables.ProviderHealth);
         b.HasKey(x => x.ProviderConfigurationId);
         b.Property(x => x.State).HasConversion<string>().HasMaxLength(16);
         b.Property(x => x.LastError).HasMaxLength(500);

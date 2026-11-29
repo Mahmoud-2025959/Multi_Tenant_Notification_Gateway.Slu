@@ -129,16 +129,13 @@ public sealed class NotificationGatewayDbContext : DbContext, IApplicationDbCont
             switch (entry.Entity)
             {
                 case ITenantOwned owned when owned.TenantId != _tenant.TenantId:
-                    throw new TenantAccessDeniedException(
-                        $"Refused to write {entry.Metadata.ClrType.Name} belonging to another tenant.");
+                    throw new TenantAccessDeniedException(AppMessages.Access.ForeignTenantWrite, entry.Metadata.ClrType.Name);
 
                 case IOptionallyTenantOwned optional when optional.TenantId is null && !_tenant.IsSystemAdmin:
-                    throw new TenantAccessDeniedException(
-                        $"Only system administrators can modify shared {entry.Metadata.ClrType.Name} rows.");
+                    throw new TenantAccessDeniedException(AppMessages.Access.SharedRowWrite, entry.Metadata.ClrType.Name);
 
                 case IOptionallyTenantOwned optional when optional.TenantId is not null && optional.TenantId != _tenant.TenantId:
-                    throw new TenantAccessDeniedException(
-                        $"Refused to write {entry.Metadata.ClrType.Name} belonging to another tenant.");
+                    throw new TenantAccessDeniedException(AppMessages.Access.ForeignTenantWrite, entry.Metadata.ClrType.Name);
             }
         }
     }

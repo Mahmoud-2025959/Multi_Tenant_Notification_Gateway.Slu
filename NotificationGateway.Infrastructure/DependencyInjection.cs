@@ -28,7 +28,7 @@ public static class DependencyInjection
         // Persistence
         services.AddDbContext<NotificationGatewayDbContext>(options =>
             options.UseSqlServer(
-                configuration.GetConnectionString("NotificationGateway"),
+                configuration.GetConnectionString(ConfigurationKeys.ConnectionStringName),
                 sql =>
                 {
                     sql.MigrationsAssembly(typeof(NotificationGatewayDbContext).Assembly.FullName);
@@ -47,7 +47,7 @@ public static class DependencyInjection
         services.AddSingleton<ISecretProtector, AesGcmSecretProtector>();
 
         // Resilience
-        services.AddSingleton(configuration.GetSection("CircuitBreaker").Get<CircuitBreakerOptions>() ?? new CircuitBreakerOptions());
+        services.AddSingleton(configuration.GetSection(ConfigurationKeys.CircuitBreakerSection).Get<CircuitBreakerOptions>() ?? new CircuitBreakerOptions());
 
         // Messaging
         services.Configure<RabbitMqOptions>(configuration.GetSection(RabbitMqOptions.SectionName));

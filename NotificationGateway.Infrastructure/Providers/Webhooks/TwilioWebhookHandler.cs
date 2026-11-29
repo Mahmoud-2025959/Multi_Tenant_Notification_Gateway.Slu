@@ -12,11 +12,32 @@ namespace NotificationGateway.Infrastructure.Providers;
 /// </summary>
 public sealed class TwilioWebhookHandler(string providerName = TwilioSmsProvider.Key) : IProviderWebhookHandler
 {
+    public const string SignatureHeader = "X-Twilio-Signature";
+
+    /// <summary>Form fields of a Twilio status callback.</summary>
+    private static class Fields
+    {
+        public const string MessageSid = "MessageSid";
+        public const string MessageStatus = "MessageStatus";
+        public const string ErrorCode = "ErrorCode";
+    }
+
+    /// <summary>Values of MessageStatus.</summary>
+    private static class Statuses
+    {
+        public const string Delivered = "delivered";
+        public const string Undelivered = "undelivered";
+        public const string Failed = "failed";
+    }
+
+    private const string EventIdFormat = "{0}:{1}";
+    private const string ReasonFormat = "Twilio error {0}";
+
     public string ProviderName => providerName;
 
     public bool Verify(WebhookRequest request, string signingSecret)
     {
-        var header = request.Header("X-Twilio-Signature");
+        var header = request.Header(SignatureHeader);
         if (string.IsNullOrWhiteSpace(header)) return false;
 
         var data = new StringBuilder(request.Url);
@@ -30,16 +51,16 @@ public sealed class TwilioWebhookHandler(string providerName = TwilioSmsProvider
 
     public IReadOnlyList<ProviderReceipt> Parse(WebhookRequest request)
     {
-        if (!request.Form.TryGetValue("MessageSid", out var sid) || !request.Form.TryGetValue("MessageStatus", out var status))
+        if (!request.Form.TryGetValue(Fields.MessageSid, out var sid) || !request.Form.TryGetValue(Fields.MessageStatus, out var status))
             return Array.Empty<ProviderReceipt>();
 
         var mapped = status switch
         {
-            "delivered" => ReceiptStatus.Delivered,
-            "undelivered" or "failed" => ReceiptStatus.Failed,
+            Statuses.Delivered => ReceiptStatus.Delivered,
+            Statuses.Undelivered or Statuses.Failed => ReceiptStatus.Failed,
             _ => ReceiptStatus.Other   // queued, sent, sending: informational
         };
-        request.Form.TryGetValue("ErrorCode", out var errorCode);
-        return new[] { new ProviderReceipt($"{sid}:{status}", sid, mapped, errorCode is null ? null : $"Twilio error {errorCode}", null) };
+        request.Form.TryGetValue(Fields.ErrorCode, out var errorCode);
+        return new[] { new ProviderReceipt(string.Format(EventIdFormat, sid, status), sid, mapped, errorCode is null ? null : string.Format(ReasonFormat, errorCode), null) };
     }
 }

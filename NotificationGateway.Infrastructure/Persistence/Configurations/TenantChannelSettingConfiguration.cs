@@ -9,7 +9,7 @@ internal sealed class TenantChannelSettingConfiguration : IEntityTypeConfigurati
 {
     public void Configure(EntityTypeBuilder<TenantChannelSetting> b)
     {
-        b.ToTable("TenantChannelSettings");
+        b.ToTable(DbSchema.Tables.TenantChannelSettings);
         b.HasKey(x => x.Id);
         b.Property(x => x.Id).ValueGeneratedNever();
         b.Property(x => x.Channel).HasConversion<string>().HasMaxLength(16);

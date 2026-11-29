@@ -1,3 +1,6 @@
+using NotificationGateway.Application.Common;
+using NotificationGateway.Application.Abstractions;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.DependencyInjection;
 using NotificationGateway.Application.Billing;
 using NotificationGateway.Application.Dispatching;
@@ -17,6 +20,7 @@ public static class DependencyInjection
     public static IServiceCollection AddApplication(this IServiceCollection services)
     {
         services.AddSingleton<IProviderRegistry, ProviderRegistry>();
+        services.TryAddSingleton<IMessageLocalizer, EnglishMessageLocalizer>();   // the API host replaces it with AR/EN
         services.AddSingleton(new CircuitBreakerOptions());
 
         // Settings

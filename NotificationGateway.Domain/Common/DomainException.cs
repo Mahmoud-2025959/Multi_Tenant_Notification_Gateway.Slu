@@ -1,7 +1,12 @@
 namespace NotificationGateway.Domain.Common;
 
-public sealed class DomainException : Exception
+/// <summary>A business rule was violated. The message comes from <see cref="DomainMessages"/>.</summary>
+public sealed class DomainException(CatalogMessage message, params object?[] arguments)
+    : Exception(message.Format(arguments)), ICatalogException
 {
-    public DomainException(string code, string message) : base(message) => Code = code;
-    public string Code { get; }
+    public string Code => CatalogMessage.Code;
+
+    public CatalogMessage CatalogMessage { get; } = message;
+
+    public IReadOnlyList<object?> Arguments { get; } = arguments;
 }

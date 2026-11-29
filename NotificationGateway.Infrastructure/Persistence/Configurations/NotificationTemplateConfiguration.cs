@@ -9,14 +9,14 @@ internal sealed class NotificationTemplateConfiguration : IEntityTypeConfigurati
 {
     public void Configure(EntityTypeBuilder<NotificationTemplate> b)
     {
-        b.ToTable("NotificationTemplates");
+        b.ToTable(DbSchema.Tables.NotificationTemplates);
         b.HasKey(x => x.Id);
         b.Property(x => x.Id).ValueGeneratedNever();
         b.Property(x => x.Code).HasMaxLength(128).IsRequired();
         b.Property(x => x.Channel).HasConversion<string>().HasMaxLength(16);
         b.Property(x => x.Language).HasConversion<string>().HasMaxLength(8);
         b.Property(x => x.Subject).HasMaxLength(512);
-        b.Property(x => x.Body).HasColumnType("nvarchar(max)");
+        b.Property(x => x.Body).HasColumnType(DbSchema.MaxText);
         b.Property(x => x.Placeholders).HasMaxLength(1000);
         b.Property(x => x.CreatedBy).HasMaxLength(128);
         b.Ignore(x => x.PlaceholderNames);

@@ -17,7 +17,10 @@ public sealed class NotificationHub(UserPresence presence, ILogger<NotificationH
 {
     private const string GroupItem = "ng.group";
 
-    public static string GroupFor(Guid tenantId, string userId) => $"t:{tenantId:N}:u:{userId}";
+    /// <summary>"t:{tenant}:u:{user}": one group per tenant + user, so a push can never reach another tenant's user.</summary>
+    private const string GroupFormat = "t:{0:N}:u:{1}";
+
+    public static string GroupFor(Guid tenantId, string userId) => string.Format(GroupFormat, tenantId, userId);
 
     public override async Task OnConnectedAsync()
     {

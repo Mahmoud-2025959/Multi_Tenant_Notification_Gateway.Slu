@@ -59,13 +59,13 @@ public sealed class NotificationUserPreference : Entity, ITenantOwned
         IEnumerable<NotificationChannel>? preferredChannels = null)
     {
         if ((quietStart is null) != (quietEnd is null))
-            throw new DomainException("preference.quiet_hours", "Quiet hours need both a start and an end.");
+            throw new DomainException(DomainMessages.Preference.QuietHoursIncomplete);
 
         Language = language;
         var disabled = disabledChannels.Distinct().ToList();
         var preferred = (preferredChannels ?? Array.Empty<NotificationChannel>()).Distinct().ToList();
         if (preferred.Intersect(disabled).Any())
-            throw new DomainException("preference.conflict", "A channel cannot be both preferred and disabled.");
+            throw new DomainException(DomainMessages.Preference.ChannelConflict);
 
         DisabledChannels = string.Join(',', disabled);
         PreferredChannels = string.Join(',', preferred);

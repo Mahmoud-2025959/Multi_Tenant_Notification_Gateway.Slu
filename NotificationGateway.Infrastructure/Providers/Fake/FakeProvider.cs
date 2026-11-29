@@ -1,9 +1,6 @@
 using System.Collections.Concurrent;
-using System.Net.Http.Headers;
-using System.Net.Sockets;
-using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
+using NotificationGateway.Application.Common;
 using NotificationGateway.Application.Providers;
 using NotificationGateway.Domain.Enums;
 
@@ -19,6 +16,24 @@ namespace NotificationGateway.Infrastructure.Providers;
 /// </summary>
 public sealed class FakeProvider(NotificationChannel channel) : ProviderBase
 {
+    public const string KeyPrefix = "fake-";
+    private const int UnavailableStatus = 503;
+    private const int UnauthorizedStatus = 401;
+    private const int BadRequestStatus = 400;
+    private const int AcceptedStatus = 202;
+
+    /// <summary>Values of the "mode" setting.</summary>
+    public static class Modes
+    {
+        public const string Success = "success";
+        public const string Transient = "transient";
+        public const string ProviderFailure = "provider-failure";
+        public const string Reject = "reject";
+        public const string Uncertain = "uncertain";
+        public const string Hang = "hang";
+        public static readonly string[] All = { Success, Transient, ProviderFailure, Reject, Uncertain, Hang };
+    }
+
     public static readonly ConcurrentQueue<NotificationMessage> Sent = new();
     private static readonly ConcurrentDictionary<Guid, int> CallsPerDelivery = new();
 
@@ -27,37 +42,36 @@ public sealed class FakeProvider(NotificationChannel channel) : ProviderBase
     public override ProviderDescriptor Descriptor { get; } = new($"Fake {channel}",
         ProviderCapabilities.DeliveryReceipts | ProviderCapabilities.SenderIdentity, Array.Empty<string>(), Array.Empty<string>());
 
-    public static string KeyFor(NotificationChannel channel) => $"fake-{channel.ToString().ToLowerInvariant()}";
+    public static string KeyFor(NotificationChannel channel) => KeyPrefix + channel.ToString().ToLowerInvariant();
 
-    protected override IEnumerable<string> ValidateMore(JsonElement settings, IReadOnlyDictionary<string, string> secrets)
+    protected override IEnumerable<ValidationError> ValidateMore(JsonElement settings, IReadOnlyDictionary<string, string> secrets)
     {
-        if (settings.TryGetProperty("mode", out var m) && m.GetString() is { } mode &&
-            mode is not ("success" or "transient" or "provider-failure" or "reject" or "uncertain" or "hang"))
-            yield return "Setting 'mode' must be success, transient, provider-failure, reject, uncertain or hang.";
+        if (settings.TryGetProperty(ProviderSettingNames.Mode, out var m) && m.GetString() is { } mode && !Modes.All.Contains(mode))
+            yield return Invalid(AppMessages.Providers.SettingAllowedValues, ProviderSettingNames.Mode, string.Join(MessageFormatting.ListSeparator, Modes.All));
     }
 
     public override async Task<NotificationResult> SendAsync(NotificationMessage message, CancellationToken ct)
     {
         var cfg = message.Configuration;
-        if (int.TryParse(cfg.Setting("latencyMs"), out var latency) && latency > 0) await Task.Delay(latency, ct);
+        if (int.TryParse(cfg.Setting(ProviderSettingNames.LatencyMs), out var latency) && latency > 0) await Task.Delay(latency, ct);
 
         var call = CallsPerDelivery.AddOrUpdate(message.DeliveryId, 1, (_, n) => n + 1);
-        if (int.TryParse(cfg.Setting("failFirst"), out var failFirst) && call <= failFirst)
-            return NotificationResult.Transient("fake_transient", $"Fake transient failure {call}/{failFirst}.", 503);
+        if (int.TryParse(cfg.Setting(ProviderSettingNames.FailFirst), out var failFirst) && call <= failFirst)
+            return NotificationResult.Transient(ProviderMessages.FakeTransientCall, UnavailableStatus, call, failFirst);
 
-        switch (cfg.Setting("mode") ?? "success")
+        switch (cfg.Setting(ProviderSettingNames.Mode) ?? Modes.Success)
         {
-            case "transient": return NotificationResult.Transient("fake_transient", "Fake provider unavailable.", 503);
-            case "provider-failure": return NotificationResult.ProviderFailure("fake_auth", "Fake provider rejected credentials.", 401);
-            case "reject": return NotificationResult.RecipientRejected("fake_invalid_recipient", "Fake provider rejected the recipient.", 400);
-            case "uncertain": return NotificationResult.Uncertain("fake_timeout", "Fake provider timed out after the request was sent.");
-            case "hang":
+            case Modes.Transient: return NotificationResult.Transient(ProviderMessages.FakeUnavailable, UnavailableStatus);
+            case Modes.ProviderFailure: return NotificationResult.ProviderFailure(ProviderMessages.FakeAuth, UnauthorizedStatus);
+            case Modes.Reject: return NotificationResult.RecipientRejected(ProviderMessages.FakeRejected, BadRequestStatus);
+            case Modes.Uncertain: return NotificationResult.Uncertain(ProviderMessages.FakeTimeout);
+            case Modes.Hang:
                 await Task.Delay(Timeout.Infinite, ct);   // the dispatcher's timeout cancels this
                 break;
         }
 
         Sent.Enqueue(message);
-        return NotificationResult.Accepted($"fake-{Guid.NewGuid():N}", 202);
+        return NotificationResult.Accepted(KeyPrefix + Guid.NewGuid().ToString("N"), AcceptedStatus);
     }
 
     public static void Reset()

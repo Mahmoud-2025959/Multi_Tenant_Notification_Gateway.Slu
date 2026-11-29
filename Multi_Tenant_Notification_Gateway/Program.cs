@@ -1,3 +1,6 @@
+using Multi_Tenant_Notification_Gateway;
+using NotificationGateway.Application.Common;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
@@ -35,7 +38,7 @@ builder.Services.AddApiLocalization();
 builder.Services.Configure<ForwardedHeadersOptions>(o =>
 {
     o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost;
-    foreach (var proxy in builder.Configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>() ?? Array.Empty<string>())
+    foreach (var proxy in builder.Configuration.GetSection(HostSettings.KnownProxiesKey).Get<string[]>() ?? Array.Empty<string>())
         if (System.Net.IPAddress.TryParse(proxy, out var ip)) o.KnownProxies.Add(ip);
 });
 
@@ -52,50 +55,54 @@ builder.Services.AddControllers()
         // Model-binding errors (bad JSON, wrong enum value, missing body) in the request language, same shape as ours.
         o.InvalidModelStateResponseFactory = ctx =>
         {
+            var messages = ProblemResponses.Localizer(ctx.HttpContext);
             var errors = ctx.ModelState
                 .Where(e => e.Value is { Errors.Count: > 0 })
                 .ToDictionary(e => e.Key, e => e.Value!.Errors
-                    .Select(x => ApiMessages.Translate(string.IsNullOrEmpty(x.ErrorMessage) ? x.Exception?.Message ?? "The value '' is not valid." : x.ErrorMessage))
+                    .Select(x => messages.TranslateFramework(string.IsNullOrEmpty(x.ErrorMessage)
+                        ? x.Exception?.Message ?? FrameworkMessages.EmptyValueInvalid
+                        : x.ErrorMessage))
                     .ToArray());
             var problem = new ValidationProblemDetails(errors)
             {
                 Status = StatusCodes.Status400BadRequest,
-                Title = ApiMessages.Title("One or more validation errors occurred.")
+                Title = messages.Localize(ApiMessages.Titles.Validation),
+                Detail = messages.Localize(AppMessages.Validation.Failed)
             };
-            problem.Extensions["code"] = "validation";
-            problem.Extensions["language"] = ApiMessages.Language;
-            problem.Extensions["traceId"] = ctx.HttpContext.TraceIdentifier;
-            return new BadRequestObjectResult(problem) { ContentTypes = { "application/problem+json" } };
+            return new BadRequestObjectResult(ProblemResponses.Complete(problem, ctx.HttpContext, ProblemCodes.Validation))
+            {
+                ContentTypes = { ProblemResponses.ContentType }
+            };
         };
     });
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
 {
-    c.SwaggerDoc("v1", new OpenApiInfo { Title = "Multi-Tenant Notification Gateway", Version = "v1" });
-    c.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
+    c.SwaggerDoc(HostSettings.ApiVersion, new OpenApiInfo { Title = HostSettings.ApiTitle, Version = HostSettings.ApiVersion });
+    c.AddSecurityDefinition(JwtBearerDefaults.AuthenticationScheme, new OpenApiSecurityScheme
     {
         Type = SecuritySchemeType.Http,
-        Scheme = "bearer",
-        BearerFormat = "JWT",
-        Description = "JWT from the Attendance System (or POST /api/dev/token in Development)."
+        Scheme = HostSettings.BearerScheme,
+        BearerFormat = HostSettings.BearerFormat,
+        Description = HostSettings.BearerDescription
     });
     c.AddSecurityRequirement(new OpenApiSecurityRequirement
     {
-        [new OpenApiSecurityScheme { Reference = new OpenApiReference { Type = ReferenceType.SecurityScheme, Id = "Bearer" } }] = Array.Empty<string>()
+        [new OpenApiSecurityScheme { Reference = new OpenApiReference { Type = ReferenceType.SecurityScheme, Id = JwtBearerDefaults.AuthenticationScheme } }] = Array.Empty<string>()
     });
-    c.CustomSchemaIds(t => t.FullName?.Replace("+", "."));
+    c.CustomSchemaIds(t => t.FullName?.Replace(HostSettings.NestedTypeSeparator, HostSettings.SchemaIdSeparator));
 });
 
 builder.Services.AddHealthChecks();
 
 var app = builder.Build();
 
-if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Database:MigrateOnStartup"))
+if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>(HostSettings.MigrateOnStartupKey))
 {
     using var scope = app.Services.CreateScope();
     await scope.ServiceProvider.GetRequiredService<NotificationGatewayDbContext>().Database.MigrateAsync();
 }
-if (app.Environment.IsDevelopment() && app.Configuration.GetValue("Database:SeedDemoData", true))
+if (app.Environment.IsDevelopment() && app.Configuration.GetValue(HostSettings.SeedDemoDataKey, true))
 {
     await DevDataSeeder.SeedAsync(app.Services);
 }
@@ -119,8 +126,8 @@ app.UseRateLimiter();
 app.UseAuthorization();
 
 app.MapControllers();
-app.MapHub<NotificationHub>("/hubs/notifications");
-app.MapHealthChecks("/health");
+app.MapHub<NotificationHub>(RealtimeRoutes.NotificationsHub);
+app.MapHealthChecks(HostSettings.HealthPath);
 
 app.Run();
 

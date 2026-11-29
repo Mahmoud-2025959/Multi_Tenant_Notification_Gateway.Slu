@@ -1,3 +1,4 @@
+using NotificationGateway.Application.Common;
 using Microsoft.EntityFrameworkCore;
 using NotificationGateway.Application.Abstractions;
 using NotificationGateway.Domain.Enums;
@@ -22,7 +23,7 @@ public sealed class ProviderCircuitBreaker(IApplicationDbContext db, CircuitBrea
         }
 
         if (!health.AllowsCall(now))
-            return new CircuitPermit(health, false, $"Provider {configuration.ProviderKey} skipped: circuit open until {health.OpenUntil:u}.");
+            return new CircuitPermit(health, false, AppMessages.Reasons.CircuitOpen.Format(configuration.ProviderKey, health.OpenUntil));
 
         if (health.State == ProviderCircuitState.Open) health.MoveToHalfOpen();
         return new CircuitPermit(health, true, null);

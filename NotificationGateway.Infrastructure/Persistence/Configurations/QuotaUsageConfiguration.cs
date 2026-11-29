@@ -9,7 +9,7 @@ internal sealed class QuotaUsageConfiguration : IEntityTypeConfiguration<QuotaUs
 {
     public void Configure(EntityTypeBuilder<QuotaUsage> b)
     {
-        b.ToTable("NotificationQuotaUsages");
+        b.ToTable(DbSchema.Tables.NotificationQuotaUsages);
         b.HasKey(x => new { x.TenantId, x.ChannelKey, x.PeriodKey });
         b.Property(x => x.ChannelKey).HasMaxLength(16);
         b.Property(x => x.PeriodKey).HasMaxLength(10);

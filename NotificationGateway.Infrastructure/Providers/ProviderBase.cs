@@ -1,3 +1,4 @@
+using NotificationGateway.Application.Common;
 using System.Net;
 using System.Text.Json;
 using NotificationGateway.Application.Providers;
@@ -12,25 +13,30 @@ public abstract class ProviderBase : INotificationProvider
     public abstract NotificationChannel Channel { get; }
     public abstract ProviderDescriptor Descriptor { get; }
 
-    public virtual IReadOnlyList<string> ValidateConfiguration(JsonElement settings, IReadOnlyDictionary<string, string> secrets)
+    public virtual IReadOnlyList<ValidationError> ValidateConfiguration(JsonElement settings, IReadOnlyDictionary<string, string> secrets)
     {
-        var errors = new List<string>();
+        var errors = new List<ValidationError>();
         foreach (var name in Descriptor.RequiredSettings)
         {
             if (settings.ValueKind != JsonValueKind.Object || !settings.TryGetProperty(name, out var v) ||
                 v.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined || (v.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(v.GetString())))
-                errors.Add($"Setting '{name}' is required.");
+                errors.Add(Invalid(AppMessages.Providers.SettingRequired, name));
         }
         foreach (var name in Descriptor.RequiredSecrets)
         {
             if (!secrets.TryGetValue(name, out var s) || string.IsNullOrWhiteSpace(s))
-                errors.Add($"Secret '{name}' is required.");
+                errors.Add(Invalid(AppMessages.Providers.SecretRequired, name));
         }
         errors.AddRange(ValidateMore(settings, secrets));
         return errors;
     }
 
-    protected virtual IEnumerable<string> ValidateMore(JsonElement settings, IReadOnlyDictionary<string, string> secrets) => Array.Empty<string>();
+    protected virtual IEnumerable<ValidationError> ValidateMore(JsonElement settings, IReadOnlyDictionary<string, string> secrets) =>
+        Array.Empty<ValidationError>();
+
+    /// <summary>A configuration error (all adapter checks are reported under the "Configuration" field).</summary>
+    protected static ValidationError Invalid(NotificationGateway.Domain.Common.CatalogMessage message, params object?[] arguments) =>
+        ValidationError.Of(ValidationFields.Configuration, message, arguments);
 
     public abstract Task<NotificationResult> SendAsync(NotificationMessage message, CancellationToken cancellationToken);
 
@@ -45,11 +51,11 @@ public abstract class ProviderBase : INotificationProvider
         var text = body.Length > 500 ? body[..500] : body;
         return code switch
         {
-            429 => NotificationResult.Transient("rate_limited", text, code),
-            >= 500 => NotificationResult.Transient("provider_unavailable", text, code),
-            401 or 403 => NotificationResult.ProviderFailure("auth_failed", text, code),
-            >= 400 when badRequestMeansRecipient => NotificationResult.RecipientRejected("rejected", text, code),
-            _ => NotificationResult.ProviderFailure("unexpected_status", text, code)
+            429 => NotificationResult.Transient(ProviderErrorCodes.RateLimited, text, code),
+            >= 500 => NotificationResult.Transient(ProviderErrorCodes.ProviderUnavailable, text, code),
+            401 or 403 => NotificationResult.ProviderFailure(ProviderErrorCodes.AuthFailed, text, code),
+            >= 400 when badRequestMeansRecipient => NotificationResult.RecipientRejected(ProviderErrorCodes.Rejected, text, code),
+            _ => NotificationResult.ProviderFailure(ProviderErrorCodes.UnexpectedStatus, text, code)
         };
     }
 

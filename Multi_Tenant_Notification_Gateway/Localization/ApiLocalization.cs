@@ -1,6 +1,6 @@
 using System.Globalization;
-using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Localization;
+using NotificationGateway.Application.Abstractions;
 
 namespace Multi_Tenant_Notification_Gateway.Localization;
 
@@ -10,18 +10,20 @@ public static class ApiLocalization
 {
     public static IServiceCollection AddApiLocalization(this IServiceCollection services)
     {
-        services.AddSingleton<IApiMessageLocalizer, ApiMessageLocalizer>();
+        services.AddSingleton<ApiMessageLocalizer>();
+        services.AddSingleton<IApiMessageLocalizer>(sp => sp.GetRequiredService<ApiMessageLocalizer>());
+        services.AddSingleton<IMessageLocalizer>(sp => sp.GetRequiredService<ApiMessageLocalizer>());
         services.Configure<RequestLocalizationOptions>(options =>
         {
-            var english = new CultureInfo("en");
+            var english = new CultureInfo(ApiLanguage.English);
             options.DefaultRequestCulture = new RequestCulture(english, english);
             options.SupportedCultures = new List<CultureInfo> { english };
-            options.SupportedUICultures = new List<CultureInfo> { english, new CultureInfo("ar") };
+            options.SupportedUICultures = new List<CultureInfo> { english, new CultureInfo(ApiLanguage.Arabic) };
             options.FallBackToParentUICultures = true;   // ar-EG, ar-SA ... -> ar
             options.ApplyCurrentCultureToResponseHeaders = true;   // Content-Language: ar | en
             options.RequestCultureProviders = new List<IRequestCultureProvider>
             {
-                new QueryStringRequestCultureProvider { QueryStringKey = "lang", UIQueryStringKey = "lang" },
+                new QueryStringRequestCultureProvider { QueryStringKey = ApiLanguage.QueryKey, UIQueryStringKey = ApiLanguage.QueryKey },
                 new QueryStringRequestCultureProvider(),   // ?culture= / ?ui-culture=
                 new AcceptLanguageHeaderRequestCultureProvider()
             };

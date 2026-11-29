@@ -20,7 +20,7 @@ public sealed class TenantContext : ITenantContext
     public bool IsSystemScope => _isSystemScope;
 
     public Guid RequireTenantId() =>
-        _tenantId ?? throw new TenantAccessDeniedException("No tenant is associated with the current request.");
+        _tenantId ?? throw new TenantAccessDeniedException(AppMessages.Access.NoTenant);
 
     /// <summary>Called once by TenantResolutionMiddleware with values taken from the validated JWT.</summary>
     public void SetFromAuthenticatedUser(Guid? tenantId, string? userId, bool isSystemAdmin)

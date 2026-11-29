@@ -1,9 +1,6 @@
-using System.Net.Http.Headers;
-using System.Net.Sockets;
-using System.Security;
-using System.Text;
+using System.Globalization;
 using System.Text.Json;
-using System.Text.RegularExpressions;
+using NotificationGateway.Application.Common;
 using NotificationGateway.Application.Providers;
 using NotificationGateway.Domain.Enums;
 
@@ -16,39 +13,44 @@ namespace NotificationGateway.Infrastructure.Providers;
 public sealed class TwilioWhatsAppProvider(IHttpClientFactory httpFactory) : ProviderBase
 {
     public const string Key = "twilio-whatsapp";
+    public const string DisplayName = "Twilio WhatsApp";
     public override string ProviderName => Key;
     public override NotificationChannel Channel => NotificationChannel.WhatsApp;
-    public override ProviderDescriptor Descriptor { get; } = new("Twilio WhatsApp",
+    public override ProviderDescriptor Descriptor { get; } = new(DisplayName,
         ProviderCapabilities.DeliveryReceipts | ProviderCapabilities.StatusQuery | ProviderCapabilities.SenderIdentity,
-        Array.Empty<string>(), new[] { "accountSid", "authToken" });
+        Array.Empty<string>(), new[] { ProviderSecretNames.AccountSid, ProviderSecretNames.AuthToken });
 
-    protected override IEnumerable<string> ValidateMore(JsonElement settings, IReadOnlyDictionary<string, string> secrets)
+    protected override IEnumerable<ValidationError> ValidateMore(JsonElement settings, IReadOnlyDictionary<string, string> secrets)
     {
-        if (ProviderHttp.StringSetting(settings, "from") is null) yield return "Setting 'from' (WhatsApp sender number) is required.";
+        if (ProviderHttp.StringSetting(settings, ProviderSettingNames.From) is null)
+            yield return Invalid(AppMessages.Providers.SettingRequired, ProviderSettingNames.From);
     }
 
     public override Task<NotificationResult> SendAsync(NotificationMessage message, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(message.Address))
-            return Task.FromResult(NotificationResult.RecipientRejected("no_phone", "Recipient has no phone number."));
+            return Task.FromResult(NotificationResult.RecipientRejected(ProviderMessages.NoPhone));
 
         var cfg = message.Configuration;
-        static string Wa(string n) => n.StartsWith("whatsapp:") ? n : $"whatsapp:{n}";
+        static string WhatsApp(string number) =>
+            number.StartsWith(TwilioMessaging.WhatsAppAddressPrefix, StringComparison.Ordinal) ? number : TwilioMessaging.WhatsAppAddressPrefix + number;
+
         var form = new Dictionary<string, string>
         {
-            ["To"] = Wa(message.Address),
-            ["From"] = Wa(cfg.SenderIdentity ?? cfg.Setting("from") ?? string.Empty)
+            [TwilioMessaging.Fields.To] = WhatsApp(message.Address),
+            [TwilioMessaging.Fields.From] = WhatsApp(cfg.SenderIdentity ?? cfg.Setting(ProviderSettingNames.From) ?? string.Empty)
         };
 
-        if (cfg.Setting("contentSid") is { } contentSid)
+        if (cfg.Setting(TwilioMessaging.Settings.ContentSid) is { } contentSid)
         {
             var lines = ProviderHttp.Lines(message.Body);
-            form["ContentSid"] = contentSid;
-            form["ContentVariables"] = JsonSerializer.Serialize(lines.Select((v, i) => (Key: (i + 1).ToString(), v)).ToDictionary(x => x.Key, x => x.v));
+            form[TwilioMessaging.Fields.ContentSid] = contentSid;
+            form[TwilioMessaging.Fields.ContentVariables] = JsonSerializer.Serialize(
+                lines.Select((value, index) => (Key: (index + 1).ToString(CultureInfo.InvariantCulture), value)).ToDictionary(x => x.Key, x => x.value));
         }
         else
         {
-            form["Body"] = message.Body;
+            form[TwilioMessaging.Fields.Body] = message.Body;
         }
         return TwilioMessaging.SendAsync(httpFactory, cfg, form, ct);
     }

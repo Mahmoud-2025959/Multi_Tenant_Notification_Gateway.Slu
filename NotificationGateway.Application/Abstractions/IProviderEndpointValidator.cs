@@ -1,3 +1,5 @@
+using NotificationGateway.Application.Common;
+
 namespace NotificationGateway.Application.Abstractions;
 
 /// <summary>
@@ -7,5 +9,5 @@ namespace NotificationGateway.Application.Abstractions;
 /// </summary>
 public interface IProviderEndpointValidator
 {
-    Task<IReadOnlyList<string>> ValidateAsync(System.Text.Json.JsonElement settings, CancellationToken cancellationToken);
+    Task<IReadOnlyList<ValidationError>> ValidateAsync(System.Text.Json.JsonElement settings, CancellationToken cancellationToken);
 }

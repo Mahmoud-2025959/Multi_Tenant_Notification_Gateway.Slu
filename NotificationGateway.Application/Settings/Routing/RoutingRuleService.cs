@@ -9,8 +9,8 @@ namespace NotificationGateway.Application.Settings;
 public sealed class RoutingRuleService(IApplicationDbContext db, ITenantContext tenant)
 {
     private static readonly Dictionary<string, Func<IQueryable<NotificationRoutingRule>, bool, IQueryable<NotificationRoutingRule>>> RuleSort = PagingExtensions.Fields(
-        ("order", PagingExtensions.By<NotificationRoutingRule, int>(r => r.Order)),
-        ("name", PagingExtensions.By<NotificationRoutingRule, string>(r => r.Name)));
+        (SortFields.Order, PagingExtensions.By<NotificationRoutingRule, int>(r => r.Order)),
+        (SortFields.Name, PagingExtensions.By<NotificationRoutingRule, string>(r => r.Name)));
 
     public async Task<PagedResult<RoutingRuleDto>> ListAsync(RoutingRuleListQuery q, CancellationToken ct)
     {
@@ -20,7 +20,7 @@ public sealed class RoutingRuleService(IApplicationDbContext db, ITenantContext 
         if (!string.IsNullOrWhiteSpace(q.NotificationType)) query = query.Where(r => r.NotificationType == q.NotificationType);
         if (q.MinPriority is not null) query = query.Where(r => r.MinPriority == q.MinPriority);
         if (q.Term is { } term) query = query.Where(r => r.Name.Contains(term) || (r.NotificationType != null && r.NotificationType.Contains(term)));
-        return (await query.SortBy(q, RuleSort, "order", defaultDescending: false).ToPagedAsync(q, ct)).Map(ToDto);
+        return (await query.SortBy(q, RuleSort, SortFields.Order, defaultDescending: false).ToPagedAsync(q, ct)).Map(ToDto);
     }
 
     public async Task<RoutingRuleDto> CreateAsync(UpsertRoutingRuleRequest request, CancellationToken ct)
@@ -38,7 +38,7 @@ public sealed class RoutingRuleService(IApplicationDbContext db, ITenantContext 
     public async Task<RoutingRuleDto> UpdateAsync(Guid id, UpsertRoutingRuleRequest request, CancellationToken ct)
     {
         Guard.Required(request.Name, nameof(request.Name));
-        var rule = await db.RoutingRules.FirstOrDefaultAsync(r => r.Id == id, ct) ?? throw new NotFoundException("RoutingRule", id);
+        var rule = await db.RoutingRules.FirstOrDefaultAsync(r => r.Id == id, ct) ?? throw new NotFoundException(ResourceType.RoutingRule, id);
         rule.Update(request.Name.Trim(), request.NotificationType, request.MinPriority, request.Channels ?? Array.Empty<NotificationChannel>(),
             request.Order, request.AllowCallerOverride, request.IsActive);
         await db.SaveChangesAsync(ct);
@@ -47,7 +47,7 @@ public sealed class RoutingRuleService(IApplicationDbContext db, ITenantContext 
 
     public async Task DeleteAsync(Guid id, CancellationToken ct)
     {
-        var rule = await db.RoutingRules.FirstOrDefaultAsync(r => r.Id == id, ct) ?? throw new NotFoundException("RoutingRule", id);
+        var rule = await db.RoutingRules.FirstOrDefaultAsync(r => r.Id == id, ct) ?? throw new NotFoundException(ResourceType.RoutingRule, id);
         db.RoutingRules.Remove(rule);
         await db.SaveChangesAsync(ct);
     }

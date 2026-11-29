@@ -34,10 +34,10 @@ public sealed class TenantChannelSetting : Entity, ITenantOwned
 
     public void Update(bool isEnabled, int maxAttempts, int baseRetryDelaySeconds, int maxRetryDelaySeconds, int providerTimeoutSeconds)
     {
-        if (maxAttempts is < 1 or > 20) throw new DomainException("channel.max_attempts", "MaxAttempts must be between 1 and 20.");
+        if (maxAttempts is < 1 or > 20) throw new DomainException(DomainMessages.Channel.MaxAttempts);
         if (baseRetryDelaySeconds < 1 || maxRetryDelaySeconds < baseRetryDelaySeconds)
-            throw new DomainException("channel.retry_delay", "Retry delays are invalid.");
-        if (providerTimeoutSeconds is < 1 or > 120) throw new DomainException("channel.timeout", "Timeout must be between 1 and 120 seconds.");
+            throw new DomainException(DomainMessages.Channel.RetryDelay);
+        if (providerTimeoutSeconds is < 1 or > 120) throw new DomainException(DomainMessages.Channel.Timeout);
 
         IsEnabled = isEnabled;
         MaxAttempts = maxAttempts;

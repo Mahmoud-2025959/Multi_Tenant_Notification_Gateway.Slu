@@ -18,12 +18,12 @@ public static class TemplateRenderer
         var values = ToDictionary(data);
         var missing = template.PlaceholderNames.Where(p => !values.ContainsKey(p)).ToList();
         if (missing.Count > 0)
-            throw RequestValidationException.For("Data",
-                $"Template {template.Code} ({template.Channel}/{template.Language}) is missing values for: {string.Join(", ", missing)}.");
+            throw RequestValidationException.For(ValidationFields.Data, AppMessages.Templates.MissingValues,
+                template.Code, template.Channel, template.Language, string.Join(MessageFormatting.ListSeparator, missing));
 
         string Replace(string text, bool encode) => NotificationTemplate.PlaceholderRegex().Replace(text, m =>
         {
-            var value = values[m.Groups["name"].Value];
+            var value = values[m.Groups[NotificationTemplate.PlaceholderGroup].Value];
             return encode ? WebUtility.HtmlEncode(value) : value;
         });
 

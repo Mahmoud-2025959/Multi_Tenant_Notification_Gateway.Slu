@@ -9,9 +9,9 @@ public sealed class InboxService(IApplicationDbContext db, ITenantContext tenant
 {
     private static readonly Dictionary<string, Func<IQueryable<NotificationGateway.Domain.Notifications.InAppNotification>, bool,
         IQueryable<NotificationGateway.Domain.Notifications.InAppNotification>>> InboxSort = PagingExtensions.Fields(
-        ("createdAt", PagingExtensions.By<NotificationGateway.Domain.Notifications.InAppNotification, DateTimeOffset>(n => n.CreatedAt)),
-        ("isRead", PagingExtensions.By<NotificationGateway.Domain.Notifications.InAppNotification, bool>(n => n.IsRead)),
-        ("notificationType", PagingExtensions.By<NotificationGateway.Domain.Notifications.InAppNotification, string>(n => n.NotificationType)));
+        (SortFields.CreatedAt, PagingExtensions.By<NotificationGateway.Domain.Notifications.InAppNotification, DateTimeOffset>(n => n.CreatedAt)),
+        (SortFields.IsRead, PagingExtensions.By<NotificationGateway.Domain.Notifications.InAppNotification, bool>(n => n.IsRead)),
+        (SortFields.NotificationType, PagingExtensions.By<NotificationGateway.Domain.Notifications.InAppNotification, string>(n => n.NotificationType)));
 
     public async Task<PagedResult<InboxItemDto>> ListAsync(InboxQuery q, CancellationToken ct)
     {
@@ -25,7 +25,7 @@ public sealed class InboxService(IApplicationDbContext db, ITenantContext tenant
         if (q.Term is { } term)
             query = query.Where(n => n.Body.Contains(term) || n.NotificationType.Contains(term) || (n.Title != null && n.Title.Contains(term)));
 
-        return await query.SortBy(q, InboxSort, "createdAt", defaultDescending: true)
+        return await query.SortBy(q, InboxSort, SortFields.CreatedAt, defaultDescending: true)
             .Select(n => new InboxItemDto(n.Id, n.DeliveryId, n.Title, n.Body, n.NotificationType, n.IsRead, n.CreatedAt, n.ReadAt))
             .ToPagedAsync(q, ct);
     }
@@ -40,7 +40,7 @@ public sealed class InboxService(IApplicationDbContext db, ITenantContext tenant
     {
         var userId = UserId();
         var item = await db.InAppNotifications.FirstOrDefaultAsync(n => n.Id == id && n.UserId == userId, ct)
-                   ?? throw new NotFoundException("InboxItem", id);
+                   ?? throw new NotFoundException(ResourceType.InboxItem, id);
         item.MarkRead(clock.GetUtcNow());
         await db.SaveChangesAsync(ct);
     }
@@ -58,6 +58,6 @@ public sealed class InboxService(IApplicationDbContext db, ITenantContext tenant
     private string UserId()
     {
         tenant.RequireTenantId();
-        return tenant.UserId ?? throw new TenantAccessDeniedException("The token has no user id (sub).");
+        return tenant.UserId ?? throw new TenantAccessDeniedException(AppMessages.Access.NoUserId);
     }
 }

@@ -1,3 +1,5 @@
+using NotificationGateway.Domain.Common;
+using Multi_Tenant_Notification_Gateway.Localization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
@@ -23,6 +25,9 @@ public sealed class TenantResolutionMiddleware(RequestDelegate next)
     public const string TenantItemKey = "ng.tenant";
     public const string TenantRouteKey = "tenantId";
 
+    private const string CacheKeyPrefix = "tenant-ref:";
+    private static readonly TimeSpan CacheDuration = TimeSpan.FromSeconds(30);
+
     public async Task InvokeAsync(HttpContext context, TenantContext tenantContext, NotificationGatewayDbContext db, IMemoryCache cache)
     {
         var user = context.User;
@@ -42,7 +47,7 @@ public sealed class TenantResolutionMiddleware(RequestDelegate next)
             tenant = await LookupAsync(claim, db, cache);
             if (tenant is null)
             {
-                await Deny(context, "Tenant is unknown or inactive.");
+                await Deny(context, ApiMessages.Tenancy.UnknownOrInactive);
                 return;
             }
         }
@@ -53,7 +58,7 @@ public sealed class TenantResolutionMiddleware(RequestDelegate next)
             tenant = await LookupAsync(header.ToString(), db, cache);
             if (tenant is null)
             {
-                await Deny(context, "Tenant in X-Tenant-Id was not found.");
+                await Deny(context, ApiMessages.Tenancy.AdminHeaderNotFound);
                 return;
             }
         }
@@ -64,7 +69,7 @@ public sealed class TenantResolutionMiddleware(RequestDelegate next)
             var routed = await LookupAsync(routeTenant, db, cache);
             if (routed is null || (!isAdmin && routed.Id != tenant?.Id))
             {
-                await Deny(context, "You can only access your own tenant.");
+                await Deny(context, ApiMessages.Tenancy.OwnTenantOnly);
                 return;
             }
             tenant = routed;
@@ -72,12 +77,12 @@ public sealed class TenantResolutionMiddleware(RequestDelegate next)
 
         if (tenant is null && !isAdmin)
         {
-            await Deny(context, "The token is not associated with a tenant.");
+            await Deny(context, ApiMessages.Tenancy.NotInToken);
             return;
         }
         if (tenant is { IsActive: false } && !isAdmin)
         {
-            await Deny(context, "Tenant is inactive.");
+            await Deny(context, ApiMessages.Tenancy.Inactive);
             return;
         }
 
@@ -87,9 +92,9 @@ public sealed class TenantResolutionMiddleware(RequestDelegate next)
     }
 
     private static Task<TenantSnapshot?> LookupAsync(string reference, NotificationGatewayDbContext db, IMemoryCache cache) =>
-        cache.GetOrCreateAsync($"tenant-ref:{reference.Trim().ToLowerInvariant()}", async entry =>
+        cache.GetOrCreateAsync(CacheKeyPrefix + reference.Trim().ToLowerInvariant(), async entry =>
         {
-            entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(30);
+            entry.AbsoluteExpirationRelativeToNow = CacheDuration;
             var query = db.Tenants.AsNoTracking();
             query = Guid.TryParse(reference, out var id)
                 ? query.Where(t => t.Id == id)
@@ -97,15 +102,7 @@ public sealed class TenantResolutionMiddleware(RequestDelegate next)
             return await query.Select(t => new TenantSnapshot(t.Id, t.Code, t.IsActive, t.RequestsPerMinute)).FirstOrDefaultAsync();
         });
 
-    private static Task Deny(HttpContext context, string detail)
-    {
-        context.Response.StatusCode = StatusCodes.Status403Forbidden;
-        return context.Response.WriteAsJsonAsync(new ProblemDetails
-            {
-                Status = 403,
-                Title = Multi_Tenant_Notification_Gateway.Localization.ApiMessages.Title("Tenant access denied"),
-                Detail = Multi_Tenant_Notification_Gateway.Localization.ApiMessages.Translate(detail)
-            },
-            options: null, contentType: "application/problem+json");
-    }
+    private static Task Deny(HttpContext context, CatalogMessage detail) =>
+        ProblemResponses.WriteAsync(context, StatusCodes.Status403Forbidden, ApiMessages.Titles.TenantAccessDenied,
+            ProblemCodes.TenantAccessDenied, detail);
 }

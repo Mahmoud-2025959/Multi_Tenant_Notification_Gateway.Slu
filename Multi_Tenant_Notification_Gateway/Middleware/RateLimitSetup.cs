@@ -1,3 +1,5 @@
+using NotificationGateway.Application.Webhooks;
+using Multi_Tenant_Notification_Gateway.Localization;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
@@ -14,6 +16,10 @@ public static class RateLimitSetup
 {
     public const string TenantSendPolicy = "tenant-send";
     public const string WebhookPolicy = "webhooks";
+
+    private const string WebhookPathPrefix = "/" + WebhookRoutes.Base;
+    private const string AnonymousPartition = "anonymous";
+    private const string UnknownClientPartition = "unknown";
     public static IServiceCollection AddGatewayRateLimiting(this IServiceCollection services, IConfiguration configuration)
     {
         services.Configure<GatewayRateLimitOptions>(configuration.GetSection(GatewayRateLimitOptions.SectionName));
@@ -24,19 +30,15 @@ public static class RateLimitSetup
             {
                 if (ctx.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
                     ctx.HttpContext.Response.Headers.RetryAfter = ((int)retryAfter.TotalSeconds).ToString();
-                var isWebhook = ctx.HttpContext.Request.Path.StartsWithSegments("/api/webhooks");
-                await ctx.HttpContext.Response.WriteAsJsonAsync(new ProblemDetails
-                {
-                    Status = 429,
-                    Title = Multi_Tenant_Notification_Gateway.Localization.ApiMessages.Title("Rate limit exceeded"),
-                    Detail = Multi_Tenant_Notification_Gateway.Localization.ApiMessages.Translate(isWebhook ? "Too many requests. Retry later." : "Too many requests for this tenant. Retry later.")
-                }, cancellationToken: ct);
+                var isWebhook = ctx.HttpContext.Request.Path.StartsWithSegments(WebhookPathPrefix);
+                await ProblemResponses.WriteAsync(ctx.HttpContext, StatusCodes.Status429TooManyRequests, ApiMessages.Titles.RateLimited,
+                    ProblemCodes.RateLimited, isWebhook ? ApiMessages.RateLimits.Webhook : ApiMessages.RateLimits.Tenant);
             };
 
             options.AddPolicy(TenantSendPolicy, httpContext =>
             {
                 var tenant = httpContext.Items[TenantResolutionMiddleware.TenantItemKey] as TenantSnapshot;
-                var key = tenant is null ? "anonymous" : $"{tenant.Id:N}:{tenant.RequestsPerMinute}";
+                var key = tenant is null ? AnonymousPartition : $"{tenant.Id:N}:{tenant.RequestsPerMinute}";
                 var limit = tenant?.RequestsPerMinute ?? LimitsOf(httpContext).DefaultRequestsPerMinute;
 
                 return RateLimitPartition.GetFixedWindowLimiter(key, _ => new FixedWindowRateLimiterOptions
@@ -51,7 +53,7 @@ public static class RateLimitSetup
             // Public provider callbacks: anonymous, so they are limited per caller IP to blunt floods and token guessing.
             options.AddPolicy(WebhookPolicy, httpContext =>
                 RateLimitPartition.GetFixedWindowLimiter(
-                    httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                    httpContext.Connection.RemoteIpAddress?.ToString() ?? UnknownClientPartition,
                     _ => new FixedWindowRateLimiterOptions
                     {
                         PermitLimit = LimitsOf(httpContext).WebhookRequestsPerMinutePerIp,

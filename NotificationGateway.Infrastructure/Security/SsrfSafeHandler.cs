@@ -20,7 +20,7 @@ public static class SsrfSafeHandler
             var addresses = await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, ct);
             var allowed = allowPrivateNetworks ? addresses : addresses.Where(a => !IpRules.IsPrivateOrReserved(a)).ToArray();
             if (allowed.Length == 0)
-                throw new HttpRequestException($"Blocked outbound connection to '{context.DnsEndPoint.Host}' (private or reserved address).",
+                throw new HttpRequestException(InfrastructureMessages.BlockedConnection.Format(context.DnsEndPoint.Host),
                     new SocketException((int)SocketError.AccessDenied));   // nothing was sent: adapters treat it as a connect failure
 
             var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };

@@ -8,8 +8,13 @@ namespace NotificationGateway.Infrastructure.Security;
 public sealed class AesGcmSecretProtector : ISecretProtector
 {
     private const string Version = "v1";
+
+    /// <summary>Envelope = "{version}:{keyId}:{base64(nonce + tag + ciphertext)}".</summary>
+    private const char Separator = ':';
+    private const int EnvelopeParts = 3;
     private const int NonceSize = 12;   // AesGcm.NonceByteSizes.MaxSize
     private const int TagSize = 16;     // AesGcm.TagByteSizes.MaxSize
+    private const int KeySize = 32;     // AES-256
 
     private readonly string _activeKeyId;
     private readonly IReadOnlyDictionary<string, byte[]> _keys;
@@ -18,12 +23,12 @@ public sealed class AesGcmSecretProtector : ISecretProtector
     {
         var o = options.Value;
         if (string.IsNullOrWhiteSpace(o.ActiveKeyId) || !o.Keys.ContainsKey(o.ActiveKeyId))
-            throw new InvalidOperationException("SecretProtection:ActiveKeyId must reference a configured key.");
+            throw new InvalidOperationException(InfrastructureMessages.ActiveKeyMissing.Format());
 
         _keys = o.Keys.ToDictionary(k => k.Key, k =>
         {
             var bytes = Convert.FromBase64String(k.Value);
-            if (bytes.Length != 32) throw new InvalidOperationException($"Secret key '{k.Key}' must be 32 bytes (AES-256).");
+            if (bytes.Length != KeySize) throw new InvalidOperationException(InfrastructureMessages.KeyLength.Format(k.Key));
             return bytes;
         });
         _activeKeyId = o.ActiveKeyId;
@@ -50,16 +55,16 @@ public sealed class AesGcmSecretProtector : ISecretProtector
         Buffer.BlockCopy(cipher, 0, payload, NonceSize, cipher.Length);
         Buffer.BlockCopy(tag, 0, payload, NonceSize + cipher.Length, TagSize);
 
-        return $"{Version}:{_activeKeyId}:{Convert.ToBase64String(payload)}";
+        return string.Join(Separator, Version, _activeKeyId, Convert.ToBase64String(payload));
     }
 
     public string Unprotect(string envelope, string binding)
     {
         var (keyId, payload) = Parse(envelope);
         if (!_keys.TryGetValue(keyId, out var key))
-            throw new CryptographicException($"Unknown secret key id '{keyId}'.");
+            throw new CryptographicException(InfrastructureMessages.UnknownKey.Format(keyId));
         if (payload.Length < NonceSize + TagSize)
-            throw new CryptographicException("Secret envelope is too short.");
+            throw new CryptographicException(InfrastructureMessages.EnvelopeTooShort.Format());
 
         var cipherLength = payload.Length - NonceSize - TagSize;
         var nonce = payload.AsSpan(0, NonceSize);
@@ -82,9 +87,9 @@ public sealed class AesGcmSecretProtector : ISecretProtector
 
     private static (string KeyId, byte[] Payload) Parse(string envelope)
     {
-        var parts = envelope.Split(':', 3);
-        if (parts.Length != 3 || parts[0] != Version)
-            throw new CryptographicException("Unsupported secret envelope format.");
+        var parts = envelope.Split(Separator, EnvelopeParts);
+        if (parts.Length != EnvelopeParts || parts[0] != Version)
+            throw new CryptographicException(InfrastructureMessages.EnvelopeFormat.Format());
         return (parts[1], Convert.FromBase64String(parts[2]));
     }
 }

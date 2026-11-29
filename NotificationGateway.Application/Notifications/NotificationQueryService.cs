@@ -20,7 +20,7 @@ public sealed class NotificationQueryService(IApplicationDbContext db, ITenantCo
         tenant.RequireTenantId();
         var n = await db.Notifications.AsNoTracking()
             .Include(x => x.Deliveries).ThenInclude(d => d.Recipient)
-            .FirstOrDefaultAsync(x => x.Id == id, ct) ?? throw new NotFoundException("Notification", id);
+            .FirstOrDefaultAsync(x => x.Id == id, ct) ?? throw new NotFoundException(ResourceType.Notification, id);
 
         var deliveryIds = n.Deliveries.Select(d => d.Id).ToList();
         var attempts = await db.DeliveryAttempts.AsNoTracking().Where(a => deliveryIds.Contains(a.DeliveryId))
@@ -38,16 +38,16 @@ public sealed class NotificationQueryService(IApplicationDbContext db, ITenantCo
     }
 
     private static readonly Dictionary<string, Func<IQueryable<Notification>, bool, IQueryable<Notification>>> NotificationSort = PagingExtensions.Fields(
-        ("createdAt", PagingExtensions.By<Notification, DateTimeOffset>(n => n.CreatedAt)),
-        ("priority", PagingExtensions.By<Notification, NotificationPriority>(n => n.Priority)),
-        ("notificationType", PagingExtensions.By<Notification, string>(n => n.NotificationType)),
-        ("templateCode", PagingExtensions.By<Notification, string>(n => n.TemplateCode)));
+        (SortFields.CreatedAt, PagingExtensions.By<Notification, DateTimeOffset>(n => n.CreatedAt)),
+        (SortFields.Priority, PagingExtensions.By<Notification, NotificationPriority>(n => n.Priority)),
+        (SortFields.NotificationType, PagingExtensions.By<Notification, string>(n => n.NotificationType)),
+        (SortFields.TemplateCode, PagingExtensions.By<Notification, string>(n => n.TemplateCode)));
 
     private static readonly Dictionary<string, Func<IQueryable<NotificationDelivery>, bool, IQueryable<NotificationDelivery>>> DeliverySort = PagingExtensions.Fields(
-        ("updatedAt", PagingExtensions.By<NotificationDelivery, DateTimeOffset>(d => d.UpdatedAt)),
-        ("createdAt", PagingExtensions.By<NotificationDelivery, DateTimeOffset>(d => d.CreatedAt)),
-        ("attemptCount", PagingExtensions.By<NotificationDelivery, int>(d => d.AttemptCount)),
-        ("channel", PagingExtensions.By<NotificationDelivery, NotificationChannel>(d => d.Channel)));
+        (SortFields.UpdatedAt, PagingExtensions.By<NotificationDelivery, DateTimeOffset>(d => d.UpdatedAt)),
+        (SortFields.CreatedAt, PagingExtensions.By<NotificationDelivery, DateTimeOffset>(d => d.CreatedAt)),
+        (SortFields.AttemptCount, PagingExtensions.By<NotificationDelivery, int>(d => d.AttemptCount)),
+        (SortFields.Channel, PagingExtensions.By<NotificationDelivery, NotificationChannel>(d => d.Channel)));
 
     public async Task<PagedResult<NotificationListItemDto>> ListAsync(NotificationQuery q, CancellationToken ct)
     {
@@ -71,7 +71,7 @@ public sealed class NotificationQueryService(IApplicationDbContext db, ITenantCo
                                      || (n.RequestedBy != null && n.RequestedBy.Contains(term))
                                      || n.Deliveries.Any(d => d.Recipient.UserId != null && d.Recipient.UserId.Contains(term)));
 
-        return await query.SortBy(q, NotificationSort, "createdAt", defaultDescending: true)
+        return await query.SortBy(q, NotificationSort, SortFields.CreatedAt, defaultDescending: true)
             .Select(n => new NotificationListItemDto(n.Id, n.NotificationType, n.TemplateCode, n.Priority, n.CreatedAt,
                 n.Deliveries.Count(),
                 n.Deliveries.Count(d => d.Status == DeliveryStatus.Sent || d.Status == DeliveryStatus.Delivered),
@@ -98,7 +98,7 @@ public sealed class NotificationQueryService(IApplicationDbContext db, ITenantCo
                                      || (d.ProviderMessageId != null && d.ProviderMessageId.Contains(term))
                                      || (d.LastError != null && d.LastError.Contains(term)));
 
-        var page = await query.SortBy(q, DeliverySort, "updatedAt", defaultDescending: true).ToPagedAsync(q, ct);
+        var page = await query.SortBy(q, DeliverySort, SortFields.UpdatedAt, defaultDescending: true).ToPagedAsync(q, ct);
         return page.Map(d => new DeliveryDetailDto(d.Id, d.RecipientId, d.Recipient?.UserId, d.Channel, d.Status,
             d.AttemptCount, d.MaxAttempts, d.LastProviderKey, d.ProviderMessageId, d.LastError, Mask(d.Channel, d.Address), d.Subject, d.Language,
             d.TemplateVersion, d.CreatedAt, d.SentAt, d.DeliveredAt, d.NextAttemptAt, Array.Empty<DeliveryAttemptDto>()));
@@ -107,13 +107,13 @@ public sealed class NotificationQueryService(IApplicationDbContext db, ITenantCo
     internal static string OverallStatus(IEnumerable<NotificationDelivery> deliveries)
     {
         var list = deliveries.ToList();
-        if (list.Count == 0) return "Empty";
-        if (list.All(d => d.Status == DeliveryStatus.Delivered)) return "Delivered";
-        if (list.Any(d => !d.IsTerminal && d.Status != DeliveryStatus.Sent && d.Status != DeliveryStatus.Uncertain)) return "InProgress";
+        if (list.Count == 0) return OverallStatuses.Empty;
+        if (list.All(d => d.Status == DeliveryStatus.Delivered)) return OverallStatuses.Delivered;
+        if (list.Any(d => !d.IsTerminal && d.Status != DeliveryStatus.Sent && d.Status != DeliveryStatus.Uncertain)) return OverallStatuses.InProgress;
         if (list.All(d => d.Status is DeliveryStatus.Failed or DeliveryStatus.DeadLettered or DeliveryStatus.Cancelled or DeliveryStatus.Suppressed))
-            return "Failed";
-        if (list.Any(d => d.Status is DeliveryStatus.Failed or DeliveryStatus.DeadLettered)) return "PartiallyDelivered";
-        return "Sent";
+            return OverallStatuses.Failed;
+        if (list.Any(d => d.Status is DeliveryStatus.Failed or DeliveryStatus.DeadLettered)) return OverallStatuses.PartiallyDelivered;
+        return OverallStatuses.Sent;
     }
 
     /// <summary>Addresses are personal data: shown masked in API responses and logs.</summary>
@@ -121,7 +121,7 @@ public sealed class NotificationQueryService(IApplicationDbContext db, ITenantCo
     {
         if (string.IsNullOrEmpty(address)) return address;
         if (channel is NotificationChannel.InApp or NotificationChannel.SignalR) return address;
-        if (address.Length <= 4) return "****";
+        if (address.Length <= 4) return MessageFormatting.FullMask;
         var at = address.IndexOf('@');
         return at > 1 ? address[0] + new string('*', at - 1) + address[at..] : new string('*', address.Length - 4) + address[^4..];
     }

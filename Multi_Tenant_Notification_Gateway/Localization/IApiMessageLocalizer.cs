@@ -1,17 +1,22 @@
+using NotificationGateway.Application.Abstractions;
+using NotificationGateway.Domain.Common;
+
 namespace Multi_Tenant_Notification_Gateway.Localization;
 
 /// <summary>
-/// Injectable access to the API's Arabic/English messages for the current request (dependency inversion: controllers and
-/// handlers depend on this, not on the static catalog). Startup lambdas that run outside DI keep using <see cref="ApiMessages"/>.
+/// Catalog messages in the current request's language (dependency inversion: controllers, handlers and the application
+/// layer depend on this, not on the Arabic catalog).
 /// </summary>
-public interface IApiMessageLocalizer
+public interface IApiMessageLocalizer : IMessageLocalizer
 {
     /// <summary>"ar" or "en" for the current request.</summary>
     string Language { get; }
 
-    string Title(string english);
+    /// <summary>The message of an exception that came from the catalog.</summary>
+    string Localize(ICatalogException exception);
 
-    string Translate(string? message, string? code = null);
+    /// <summary>ASP.NET Core's own model-binding messages (not ours, so they are matched by pattern).</summary>
+    string TranslateFramework(string? message);
 
     IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Labels();
 }

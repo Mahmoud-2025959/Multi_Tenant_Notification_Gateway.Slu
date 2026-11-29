@@ -13,23 +13,35 @@ namespace Multi_Tenant_Notification_Gateway.Controllers;
 /// verified with that webhook's secret before anything is applied. Rate limited per caller IP.
 /// </summary>
 [ApiController]
-[Route("api/webhooks")]
+[Route(WebhookRoutes.Base)]
 [AllowAnonymous]
 [EnableRateLimiting(RateLimitSetup.WebhookPolicy)]
-public sealed class ProviderWebhooksController(WebhookService service, IConfiguration configuration, IApiMessageLocalizer messages) : ControllerBase
+public sealed class ProviderWebhooksController(WebhookService service, IConfiguration configuration) : ControllerBase
 {
     /// <summary>Signatures are computed over the exact bytes: invalid UTF-8 is rejected instead of being "repaired".</summary>
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private const int MaxBodyBytes = 1_048_576;
+    private const int BufferThresholdBytes = 64 * 1024;
+
+    /// <summary>Configuration key of the public base URL providers call (needed behind a reverse proxy).</summary>
+    public const string PublicBaseUrlKey = "Webhooks:PublicBaseUrl";
+
+    /// <summary>Query parameters of Meta's subscription handshake.</summary>
+    public static class MetaHandshake
+    {
+        public const string Mode = "hub.mode";
+        public const string VerifyToken = "hub.verify_token";
+        public const string Challenge = "hub.challenge";
+    }
 
     /// <summary>Provider subscription handshake (e.g. Meta WhatsApp "hub.challenge").</summary>
     [HttpGet("{providerKey}/{token}")]
     public async Task<IActionResult> Verify(string providerKey, string token,
-        [FromQuery(Name = "hub.mode")] string? mode, [FromQuery(Name = "hub.verify_token")] string? verifyToken,
-        [FromQuery(Name = "hub.challenge")] string? challenge, CancellationToken ct)
+        [FromQuery(Name = MetaHandshake.Mode)] string? mode, [FromQuery(Name = MetaHandshake.VerifyToken)] string? verifyToken,
+        [FromQuery(Name = MetaHandshake.Challenge)] string? challenge, CancellationToken ct)
     {
         var echo = await service.VerifySubscriptionAsync(providerKey, token, mode, verifyToken, challenge, ct);
-        return echo is null ? NotFound() : Content(echo, "text/plain");
+        return echo is null ? NotFound() : Content(echo, System.Net.Mime.MediaTypeNames.Text.Plain);
     }
 
     [HttpPost("{providerKey}/{token}")]
@@ -37,7 +49,7 @@ public sealed class ProviderWebhooksController(WebhookService service, IConfigur
     public async Task<IActionResult> Receive(string providerKey, string token, CancellationToken ct)
     {
         // 1) Read the raw body ONCE (bounded by RequestSizeLimit) and keep it re-readable for the form parser.
-        Request.EnableBuffering(bufferThreshold: 64 * 1024, bufferLimit: MaxBodyBytes);
+        Request.EnableBuffering(bufferThreshold: BufferThresholdBytes, bufferLimit: MaxBodyBytes);
         byte[] raw;
         using (var buffer = new MemoryStream())
         {
@@ -48,7 +60,10 @@ public sealed class ProviderWebhooksController(WebhookService service, IConfigur
 
         string body;
         try { body = StrictUtf8.GetString(raw); }
-        catch (DecoderFallbackException) { return BadRequest(new ProblemDetails { Status = 400, Title = messages.Title("Body is not valid UTF-8") }); }
+        catch (DecoderFallbackException)
+        {
+            return BadRequest(ProblemResponses.Create(HttpContext, StatusCodes.Status400BadRequest, ApiMessages.Titles.InvalidUtf8, ProblemCodes.InvalidBody, null));
+        }
 
         // 2) Form fields (Twilio posts application/x-www-form-urlencoded and signs URL + sorted fields).
         var form = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -71,10 +86,10 @@ public sealed class ProviderWebhooksController(WebhookService service, IConfigur
     /// </summary>
     private string PublicUrl()
     {
-        var publicBase = configuration["Webhooks:PublicBaseUrl"];
+        var publicBase = configuration[PublicBaseUrlKey];
         var pathAndQuery = $"{Request.PathBase}{Request.Path}{Request.QueryString}";
         return string.IsNullOrWhiteSpace(publicBase)
-            ? $"{Request.Scheme}://{Request.Host}{pathAndQuery}"
+            ? Request.Scheme + Uri.SchemeDelimiter + Request.Host + pathAndQuery
             : publicBase.TrimEnd('/') + pathAndQuery;
     }
 }

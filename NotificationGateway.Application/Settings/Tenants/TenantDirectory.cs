@@ -27,6 +27,6 @@ public sealed class TenantDirectory(IApplicationDbContext db)
         if (string.IsNullOrWhiteSpace(reference)) return;
         var resolved = await ResolveAsync(reference, ct);
         if (resolved is null || resolved != tenant.TenantId)
-            throw new TenantAccessDeniedException("The tenantId in the request does not match the authenticated tenant.");
+            throw new TenantAccessDeniedException(AppMessages.Access.TenantMismatch);
     }
 }

@@ -8,12 +8,12 @@ internal sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<Outb
 {
     public void Configure(EntityTypeBuilder<OutboxMessage> b)
     {
-        b.ToTable("OutboxMessages");
+        b.ToTable(DbSchema.Tables.OutboxMessages);
         b.HasKey(x => x.Id);
         b.Property(x => x.Id).ValueGeneratedNever();
         b.Property(x => x.Type).HasMaxLength(128);
-        b.Property(x => x.Payload).HasColumnType("nvarchar(max)");
+        b.Property(x => x.Payload).HasColumnType(DbSchema.MaxText);
         b.Property(x => x.Error).HasMaxLength(1000);
-        b.HasIndex(x => new { x.ProcessedAt, x.OccurredAt }).HasFilter("[ProcessedAt] IS NULL").HasDatabaseName("IX_Outbox_Pending");
+        b.HasIndex(x => new { x.ProcessedAt, x.OccurredAt }).HasFilter(DbSchema.Filters.NotProcessed).HasDatabaseName(DbSchema.Indexes.OutboxPending);
     }
 }

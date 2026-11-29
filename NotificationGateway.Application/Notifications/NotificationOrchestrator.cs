@@ -27,9 +27,13 @@ public sealed class NotificationOrchestrator(
     IQuotaCounter quotaCounter,
     IUnitOfWork unitOfWork,
     IDispatchSignal dispatchSignal,
+    IMessageLocalizer messages,
     TimeProvider clock)
 {
     public const int MaxRecipientsPerRequest = 1000;
+
+    /// <summary>Maximum length of the notification type and of the idempotency key.</summary>
+    public const int MaxKeyLength = 128;
     public const string OutboxTypeDeliveriesQueued = "deliveries.queued";
 
     private static readonly JsonSerializerOptions HashJson = new() { WriteIndented = false };
@@ -52,28 +56,28 @@ public sealed class NotificationOrchestrator(
             if (existing is not null)
             {
                 if (existing.RequestHash != requestHash)
-                    throw new ConflictException("idempotency.key_reused", "This Idempotency-Key was already used with a different request body.");
+                    throw new ConflictException(AppMessages.Idempotency.KeyReused);
                 return ToResponse(existing, replayed: true, Array.Empty<string>());
             }
         }
 
         var tenantRow = await db.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Id == tenantId, ct)
-                        ?? throw new TenantAccessDeniedException("Unknown tenant.");
+                        ?? throw new TenantAccessDeniedException(AppMessages.Access.UnknownTenant);
         var now = clock.GetUtcNow();
         var warnings = new List<string>();
 
         // ---- routing (which channels)
         var route = await router.RouteAsync(request.NotificationType, request.Priority, request.Channels, ct);
         foreach (var dropped in route.DroppedBecauseDisabled)
-            warnings.Add($"Channel {dropped} is not enabled for this tenant and was skipped.");
+            warnings.Add(messages.Localize(AppMessages.Warnings.ChannelSkipped, dropped));
         if (route.Channels.Count == 0)
-            throw RequestValidationException.For("Channels", "No enabled channel matches this notification (check routing rules and channel settings).");
+            throw RequestValidationException.For(ValidationFields.Channels, AppMessages.Notifications.NoEnabledChannel);
 
         // ---- recipients' language preferences (one query)
         var userIds = request.Recipients!.Where(r => r.UserId != null).Select(r => r.UserId!).Distinct().ToList();
         var preferences = await db.UserPreferences.AsNoTracking().Where(p => userIds.Contains(p.UserId)).ToDictionaryAsync(p => p.UserId, ct);
 
-        var data = request.Data ?? JsonDocument.Parse("{}").RootElement;
+        var data = request.Data ?? JsonDefaults.EmptyObject;
         var notification = new Notification(tenantId, idempotencyKey, request.NotificationType, request.TemplateCode, request.Priority,
             data.GetRawText(), request.CorrelationId, tenant.UserId, now);
         notification.SetRequestHash(requestHash);
@@ -93,7 +97,7 @@ public sealed class NotificationOrchestrator(
                 var address = recipient.AddressFor(channel);
                 if (string.IsNullOrWhiteSpace(address))
                 {
-                    warnings.Add($"Recipient {Describe(r)} has no address for {channel}; skipped.");
+                    warnings.Add(messages.Localize(AppMessages.Warnings.RecipientNoAddress, Describe(r), channel));
                     continue;
                 }
 
@@ -103,8 +107,8 @@ public sealed class NotificationOrchestrator(
                     templateCache[(channel, language)] = template;
                 }
                 if (template is null)
-                    throw RequestValidationException.For("TemplateCode",
-                        $"No active template '{request.TemplateCode}' for channel {channel} (language {language} or {tenantRow.DefaultLanguage}).");
+                    throw RequestValidationException.For(nameof(request.TemplateCode), AppMessages.Notifications.TemplateNotFound,
+                        request.TemplateCode, channel, language, tenantRow.DefaultLanguage);
 
                 var rendered = TemplateRenderer.Render(template, data, htmlEncodeValues: channel == NotificationChannel.Email);
                 var setting = route.Settings[channel];
@@ -114,7 +118,7 @@ public sealed class NotificationOrchestrator(
         }
 
         if (notification.Deliveries.Count == 0)
-            throw RequestValidationException.For("Recipients", "None of the recipients can be reached on the selected channels.");
+            throw RequestValidationException.For(nameof(request.Recipients), AppMessages.Notifications.NoReachableRecipient);
 
         await unitOfWork.ExecuteInTransactionAsync(async token =>
         {
@@ -131,7 +135,7 @@ public sealed class NotificationOrchestrator(
             catch (DbUpdateException) when (idempotencyKey is not null)
             {
                 // Two concurrent requests with the same key: the unique index let only one win.
-                throw new ConflictException("idempotency.concurrent", "A request with this Idempotency-Key is being processed. Retry to get its result.");
+                throw new ConflictException(AppMessages.Idempotency.Concurrent);
             }
             return true;
         }, ct);
@@ -154,18 +158,18 @@ public sealed class NotificationOrchestrator(
             var affected = notification.Deliveries.Where(d => quota.Channel is null || d.Channel == quota.Channel).ToList();
             if (affected.Count == 0) continue;
 
-            var ok = await quotaCounter.TryConsumeAsync(notification.TenantId, quota.Channel?.ToString() ?? "*",
+            var ok = await quotaCounter.TryConsumeAsync(notification.TenantId, quota.ChannelKey,
                 NotificationQuota.PeriodKey(quota.Period, now), affected.Count, quota.Limit, ct);
             if (ok) continue;
 
-            var scope = quota.Channel?.ToString() ?? "all channels";
+            object scope = quota.Channel is { } quotaChannel ? quotaChannel : AppMessages.Phrases.AllChannels;
             if (policy == QuotaExceededPolicy.Reject)
-                throw new QuotaExceededException($"{quota.Period} quota for {scope} ({quota.Limit}) would be exceeded by {affected.Count} deliveries.");
+                throw new QuotaExceededException(AppMessages.Quotas.Exceeded, quota.Period, scope, quota.Limit, affected.Count);
 
             var nextPeriod = NextPeriodStart(quota.Period, now);
             foreach (var delivery in affected)
-                delivery.Defer(nextPeriod, $"Deferred: {quota.Period} quota for {scope} exhausted.", now);
-            warnings.Add($"{quota.Period} quota for {scope} exhausted; {affected.Count} deliveries deferred until {nextPeriod:u}.");
+                delivery.Defer(nextPeriod, AppMessages.Reasons.QuotaExhausted.Format(quota.Period, scope), now);
+            warnings.Add(messages.Localize(AppMessages.Warnings.QuotaDeferred, quota.Period, scope, affected.Count, nextPeriod));
         }
     }
 
@@ -182,7 +186,7 @@ public sealed class NotificationOrchestrator(
     {
         tenant.RequireTenantId();
         var n = await db.Notifications.Include(x => x.Deliveries).FirstOrDefaultAsync(x => x.Id == id, ct)
-                ?? throw new NotFoundException("Notification", id);
+                ?? throw new NotFoundException(ResourceType.Notification, id);
         var now = clock.GetUtcNow();
         var cancelled = n.Deliveries.Count(d => d.TryCancel(now));
         await db.SaveChangesAsync(ct);
@@ -192,7 +196,7 @@ public sealed class NotificationOrchestrator(
     public async Task RequeueAsync(Guid deliveryId, CancellationToken ct)
     {
         var tenantId = tenant.RequireTenantId();
-        var delivery = await db.Deliveries.FirstOrDefaultAsync(d => d.Id == deliveryId, ct) ?? throw new NotFoundException("Delivery", deliveryId);
+        var delivery = await db.Deliveries.FirstOrDefaultAsync(d => d.Id == deliveryId, ct) ?? throw new NotFoundException(ResourceType.Delivery, deliveryId);
         var now = clock.GetUtcNow();
         delivery.Requeue(now);
         db.OutboxMessages.Add(new OutboxMessage(tenantId, OutboxTypeDeliveriesQueued,
@@ -213,17 +217,23 @@ public sealed class NotificationOrchestrator(
 
     private static void Validate(SendNotificationRequest r)
     {
-        var errors = new Dictionary<string, string[]>();
-        if (string.IsNullOrWhiteSpace(r.NotificationType)) errors["NotificationType"] = new[] { "NotificationType is required." };
-        else if (r.NotificationType.Length > 128) errors["NotificationType"] = new[] { "NotificationType is too long." };
-        if (string.IsNullOrWhiteSpace(r.TemplateCode)) errors["TemplateCode"] = new[] { "TemplateCode is required." };
-        if (r.Recipients is null || r.Recipients.Count == 0) errors["Recipients"] = new[] { "At least one recipient is required." };
-        else if (r.Recipients.Count > MaxRecipientsPerRequest) errors["Recipients"] = new[] { $"At most {MaxRecipientsPerRequest} recipients per request." };
+        var errors = new List<ValidationError>();
+        if (string.IsNullOrWhiteSpace(r.NotificationType))
+            errors.Add(ValidationError.Of(nameof(r.NotificationType), AppMessages.Validation.Required, nameof(r.NotificationType)));
+        else if (r.NotificationType.Length > MaxKeyLength)
+            errors.Add(ValidationError.Of(nameof(r.NotificationType), AppMessages.Validation.TooLong, nameof(r.NotificationType)));
+        if (string.IsNullOrWhiteSpace(r.TemplateCode))
+            errors.Add(ValidationError.Of(nameof(r.TemplateCode), AppMessages.Validation.Required, nameof(r.TemplateCode)));
+        if (r.Recipients is null || r.Recipients.Count == 0)
+            errors.Add(ValidationError.Of(nameof(r.Recipients), AppMessages.Notifications.RecipientRequired));
+        else if (r.Recipients.Count > MaxRecipientsPerRequest)
+            errors.Add(ValidationError.Of(nameof(r.Recipients), AppMessages.Notifications.TooManyRecipients, MaxRecipientsPerRequest));
         else if (r.Recipients.Any(x => x.UserId is null && x.Email is null && x.Phone is null && x.DeviceToken is null))
-            errors["Recipients"] = new[] { "Every recipient needs a userId, email, phone or deviceToken." };
-        if (r.IdempotencyKey is { Length: > 128 }) errors["IdempotencyKey"] = new[] { "IdempotencyKey is too long." };
+            errors.Add(ValidationError.Of(nameof(r.Recipients), AppMessages.Notifications.RecipientAddressRequired));
+        if (r.IdempotencyKey is { Length: > MaxKeyLength })
+            errors.Add(ValidationError.Of(nameof(r.IdempotencyKey), AppMessages.Validation.TooLong, nameof(r.IdempotencyKey)));
         if (r.Data is { ValueKind: not (JsonValueKind.Object or JsonValueKind.Null or JsonValueKind.Undefined) })
-            errors["Data"] = new[] { "Data must be a JSON object." };
+            errors.Add(ValidationError.Of(nameof(r.Data), AppMessages.Validation.JsonObjectRequired, nameof(r.Data)));
         if (errors.Count > 0) throw new RequestValidationException(errors);
     }
 
@@ -237,5 +247,5 @@ public sealed class NotificationOrchestrator(
     private static SendNotificationResponse ToResponse(Notification n, bool replayed, IReadOnlyList<string> warnings) =>
         new(n.Id, replayed, n.Deliveries.Select(d => new DeliverySummaryDto(d.Id, d.Recipient?.UserId, d.Channel, d.Status, d.NextAttemptAt)).ToList(), warnings);
 
-    private static string Describe(RecipientRequest r) => r.UserId ?? r.Email ?? r.Phone ?? "(device)";
+    private static object Describe(RecipientRequest r) => r.UserId ?? r.Email ?? r.Phone ?? (object)AppMessages.Phrases.DeviceRecipient;
 }

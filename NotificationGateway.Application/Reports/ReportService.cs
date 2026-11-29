@@ -7,7 +7,7 @@ using NotificationGateway.Application.Settings;
 namespace NotificationGateway.Application.Reports;
 
 /// <summary>Tenant reports. Every query runs under the tenant query filter, so a tenant only ever sees its own rows.</summary>
-public sealed class ReportService(IApplicationDbContext db, ITenantContext tenant, QuotaSettingsService quotas)
+public sealed class ReportService(IApplicationDbContext db, ITenantContext tenant, QuotaSettingsService quotas, IMessageLocalizer messages)
 {
     private IQueryable<NotificationGateway.Domain.Notifications.NotificationDelivery> Deliveries(ReportFilter f)
     {
@@ -176,14 +176,14 @@ public sealed class ReportService(IApplicationDbContext db, ITenantContext tenan
         var notes = new List<string>();
         var unpriced = result.Sum(r => r.UnpricedMessages);
         if (unpriced > 0)
-            notes.Add($"{unpriced} accepted message(s) have no price configured; their cost is unknown and is NOT included in the totals.");
+            notes.Add(messages.Localize(AppMessages.Reports.UnpricedNote, unpriced));
         var fromList = result.Sum(r => r.PricedAtCurrentListPrice);
         if (fromList > 0)
-            notes.Add($"{fromList} message(s) were sent before per-message cost tracking and are priced at today's catalog price.");
+            notes.Add(messages.Localize(AppMessages.Reports.ListPriceNote, fromList));
         if (result.Any(r => r.UncertainMessages > 0))
-            notes.Add("PossibleExtraCost covers messages whose outcome is uncertain (timeout after sending); the provider may have billed them.");
+            notes.Add(messages.Localize(AppMessages.Reports.UncertainNote));
         if (totals.Count > 1)
-            notes.Add("Totals are shown per currency; amounts in different currencies are not added together.");
+            notes.Add(messages.Localize(AppMessages.Reports.CurrenciesNote));
 
         return new CostReport(f.From, f.To, result, totals, unpriced, notes);
     }

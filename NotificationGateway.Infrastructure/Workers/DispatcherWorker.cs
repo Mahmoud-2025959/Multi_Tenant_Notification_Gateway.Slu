@@ -16,7 +16,8 @@ public sealed class DispatcherWorker(
     IOptions<WorkerOptions> options,
     ILogger<DispatcherWorker> logger) : BackgroundService
 {
-    private readonly string _workerId = $"{Environment.MachineName}:{Environment.ProcessId}:{Guid.NewGuid():N}";
+    /// <summary>"{machine}:{process}:{random}", stored on leased rows so a lease can be traced to its worker.</summary>
+    private readonly string _workerId = string.Join(':', Environment.MachineName, Environment.ProcessId, Guid.NewGuid().ToString("N"));
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {

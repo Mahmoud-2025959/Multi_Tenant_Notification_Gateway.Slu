@@ -12,16 +12,43 @@ namespace NotificationGateway.Infrastructure.Providers;
 /// </summary>
 public sealed class SendGridWebhookHandler : IProviderWebhookHandler
 {
+    public const string SignatureHeader = "X-Twilio-Email-Event-Webhook-Signature";
+    public const string TimestampHeader = "X-Twilio-Email-Event-Webhook-Timestamp";
+
+    /// <summary>Callbacks older than this are rejected (replay window).</summary>
+    public static readonly TimeSpan MaxClockSkew = TimeSpan.FromMinutes(10);
+
+    /// <summary>The message id prefix before this separator is the X-Message-Id returned by the send API.</summary>
+    private const char MessageIdSeparator = '.';
+
+    /// <summary>JSON fields of a SendGrid event.</summary>
+    private static class Json
+    {
+        public const string MessageId = "sg_message_id";
+        public const string EventId = "sg_event_id";
+        public const string Event = "event";
+        public const string Timestamp = "timestamp";
+        public const string Reason = "reason";
+    }
+
+    /// <summary>Values of "event".</summary>
+    private static class Events
+    {
+        public const string Delivered = "delivered";
+        public const string Bounce = "bounce";
+        public const string Dropped = "dropped";
+    }
+
     public string ProviderName => SendGridProvider.Key;
 
     public bool Verify(WebhookRequest request, string signingSecret)
     {
-        var signature = request.Header("X-Twilio-Email-Event-Webhook-Signature");
-        var timestamp = request.Header("X-Twilio-Email-Event-Webhook-Timestamp");
+        var signature = request.Header(SignatureHeader);
+        var timestamp = request.Header(TimestampHeader);
         if (string.IsNullOrWhiteSpace(signature) || string.IsNullOrWhiteSpace(timestamp)) return false;
 
         // Reject stale callbacks (replay window) in addition to event-id de-duplication.
-        if (long.TryParse(timestamp, out var unix) && Math.Abs(DateTimeOffset.UtcNow.ToUnixTimeSeconds() - unix) > 600) return false;
+        if (long.TryParse(timestamp, out var unix) && Math.Abs(DateTimeOffset.UtcNow.ToUnixTimeSeconds() - unix) > MaxClockSkew.TotalSeconds) return false;
 
         try
         {
@@ -44,21 +71,21 @@ public sealed class SendGridWebhookHandler : IProviderWebhookHandler
         var list = new List<ProviderReceipt>();
         foreach (var e in doc.RootElement.EnumerateArray())
         {
-            var messageId = e.TryGetProperty("sg_message_id", out var m) ? m.GetString() : null;
-            var eventId = e.TryGetProperty("sg_event_id", out var id) ? id.GetString() : null;
+            var messageId = e.TryGetProperty(Json.MessageId, out var m) ? m.GetString() : null;
+            var eventId = e.TryGetProperty(Json.EventId, out var id) ? id.GetString() : null;
             if (messageId is null || eventId is null) continue;
 
-            var status = (e.TryGetProperty("event", out var ev) ? ev.GetString() : null) switch
+            var status = (e.TryGetProperty(Json.Event, out var ev) ? ev.GetString() : null) switch
             {
-                "delivered" => ReceiptStatus.Delivered,
-                "bounce" or "dropped" => ReceiptStatus.Failed,
+                Events.Delivered => ReceiptStatus.Delivered,
+                Events.Bounce or Events.Dropped => ReceiptStatus.Failed,
                 _ => ReceiptStatus.Other
             };
-            DateTimeOffset? at = e.TryGetProperty("timestamp", out var ts) && ts.TryGetInt64(out var unix) ? DateTimeOffset.FromUnixTimeSeconds(unix) : null;
-            var reason = e.TryGetProperty("reason", out var r) ? r.GetString() : null;
+            DateTimeOffset? at = e.TryGetProperty(Json.Timestamp, out var ts) && ts.TryGetInt64(out var unix) ? DateTimeOffset.FromUnixTimeSeconds(unix) : null;
+            var reason = e.TryGetProperty(Json.Reason, out var r) ? r.GetString() : null;
 
             // sg_message_id = "<X-Message-Id>.filter...": the prefix is what the send API returned.
-            list.Add(new ProviderReceipt(eventId, messageId.Split('.')[0], status, reason, at));
+            list.Add(new ProviderReceipt(eventId, messageId.Split(MessageIdSeparator)[0], status, reason, at));
         }
         return list;
     }

@@ -25,9 +25,9 @@ public sealed partial class NotificationTemplate : Entity, IOptionallyTenantOwne
         DateTimeOffset now,
         string? createdBy)
     {
-        if (string.IsNullOrWhiteSpace(code)) throw new DomainException("template.code_required", "Template code is required.");
-        if (string.IsNullOrWhiteSpace(body)) throw new DomainException("template.body_required", "Template body is required.");
-        if (version < 1) throw new DomainException("template.version", "Version must be >= 1.");
+        if (string.IsNullOrWhiteSpace(code)) throw new DomainException(DomainMessages.Template.CodeRequired);
+        if (string.IsNullOrWhiteSpace(body)) throw new DomainException(DomainMessages.Template.BodyRequired);
+        if (version < 1) throw new DomainException(DomainMessages.Template.InvalidVersion);
 
         TenantId = tenantId;
         Code = code.Trim().ToUpperInvariant();
@@ -65,12 +65,15 @@ public sealed partial class NotificationTemplate : Entity, IOptionallyTenantOwne
 
     public static IReadOnlyList<string> ExtractPlaceholders(string? subject, string body)
     {
-        var text = (subject ?? string.Empty) + "\n" + body;
+        var text = string.Join(Environment.NewLine, subject ?? string.Empty, body);
         return PlaceholderRegex().Matches(text)
-            .Select(m => m.Groups["name"].Value)
+            .Select(m => m.Groups[PlaceholderGroup].Value)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
+
+    /// <summary>Name of the regex group that captures the placeholder name in <see cref="PlaceholderRegex"/>.</summary>
+    public const string PlaceholderGroup = "name";
 
     [GeneratedRegex(@"\{\{\s*(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*\}\}", RegexOptions.CultureInvariant)]
     public static partial Regex PlaceholderRegex();

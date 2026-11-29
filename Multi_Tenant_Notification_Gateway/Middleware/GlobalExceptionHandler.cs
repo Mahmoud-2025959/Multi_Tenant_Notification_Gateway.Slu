@@ -14,40 +14,39 @@ public sealed class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logge
     {
         var (status, title, code) = exception switch
         {
-            RequestValidationException => (400, "Validation failed", "validation"),
-            DomainException d => (400, "Business rule violated", d.Code),
-            NotFoundException => (404, "Not found", "not_found"),
-            TenantAccessDeniedException => (403, "Forbidden", "tenant_access_denied"),
-            WebhookSignatureException => (401, "Invalid signature", "invalid_signature"),
-            ConflictException c => (409, "Conflict", c.Code),
-            DbUpdateConcurrencyException => (409, "Conflict", "concurrency"),
-            QuotaExceededException => (429, "Quota exceeded", "quota_exceeded"),
-            _ => (500, "Unexpected error", "server_error")
+            RequestValidationException => (StatusCodes.Status400BadRequest, ApiMessages.Titles.Validation, ProblemCodes.Validation),
+            DomainException d => (StatusCodes.Status400BadRequest, ApiMessages.Titles.BusinessRule, d.Code),
+            NotFoundException => (StatusCodes.Status404NotFound, ApiMessages.Titles.NotFound, ProblemCodes.NotFound),
+            TenantAccessDeniedException => (StatusCodes.Status403Forbidden, ApiMessages.Titles.Forbidden, ProblemCodes.TenantAccessDenied),
+            WebhookSignatureException => (StatusCodes.Status401Unauthorized, ApiMessages.Titles.InvalidSignature, ProblemCodes.InvalidSignature),
+            ConflictException c => (StatusCodes.Status409Conflict, ApiMessages.Titles.Conflict, c.Code),
+            DbUpdateConcurrencyException => (StatusCodes.Status409Conflict, ApiMessages.Titles.Conflict, ApiMessages.Concurrency.Code),
+            QuotaExceededException => (StatusCodes.Status429TooManyRequests, ApiMessages.Titles.QuotaExceeded, ProblemCodes.QuotaExceeded),
+            _ => (StatusCodes.Status500InternalServerError, ApiMessages.Titles.Unexpected, ProblemCodes.ServerError)
         };
 
-        if (status == 500) logger.LogError(exception, "Unhandled exception");
+        if (status == StatusCodes.Status500InternalServerError) logger.LogError(exception, "Unhandled exception");
         else logger.LogInformation("Request failed with {Status} {Code}: {Message}", status, code, exception.Message);
 
-        // Messages are logged in English above and returned in the request language (?lang=ar | Accept-Language: ar).
-        var detailCode = exception switch { DomainException d => d.Code, ConflictException c => c.Code, DbUpdateConcurrencyException => "concurrency", _ => null };
-        ProblemDetails problem = exception is RequestValidationException v
-            ? new ValidationProblemDetails(v.Errors.ToDictionary(e => e.Key, e => e.Value.Select(m => messages.Translate(m)).ToArray()))
+        // Logged in English above; returned in the request language (?lang=ar | Accept-Language: ar).
+        ProblemDetails problem = exception is RequestValidationException validation
+            ? new ValidationProblemDetails(validation.FieldErrors
+                .GroupBy(e => e.Field)
+                .ToDictionary(g => g.Key, g => g.Select(e => messages.Localize(e.Message, e.Arguments.ToArray())).ToArray()))
             {
-                Status = status, Title = messages.Title(title), Detail = messages.Translate(v.Message)
+                Status = status, Title = messages.Localize(title), Detail = messages.Localize(validation)
             }
-            : new ProblemDetails
-            {
-                Status = status,
-                Title = messages.Title(title),
-                Detail = status == 500 && !env.IsDevelopment() ? null : messages.Translate(exception.Message, detailCode)
-            };
-        problem.Extensions["code"] = code;
-        problem.Extensions["language"] = messages.Language;
-        problem.Extensions["traceId"] = context.TraceIdentifier;
+            : new ProblemDetails { Status = status, Title = messages.Localize(title), Detail = Detail(exception, status) };
 
-        context.Response.StatusCode = status;
-        context.Response.Headers.ContentLanguage = messages.Language;   // the exception handler cleared the earlier headers
-        await context.Response.WriteAsJsonAsync(problem, problem.GetType(), options: null, contentType: "application/problem+json", ct);
+        await ProblemResponses.WriteAsync(context, ProblemResponses.Complete(problem, context, code), ct);
         return true;
     }
+
+    private string? Detail(Exception exception, int status) => exception switch
+    {
+        ICatalogException catalog => messages.Localize(catalog),
+        DbUpdateConcurrencyException => messages.Localize(ApiMessages.Concurrency),
+        _ when status == StatusCodes.Status500InternalServerError && !env.IsDevelopment() => null,
+        _ => exception.Message
+    };
 }

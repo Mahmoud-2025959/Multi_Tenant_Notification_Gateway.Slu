@@ -9,7 +9,7 @@ internal sealed class NotificationRoutingRuleConfiguration : IEntityTypeConfigur
 {
     public void Configure(EntityTypeBuilder<NotificationRoutingRule> b)
     {
-        b.ToTable("NotificationRoutingRules");
+        b.ToTable(DbSchema.Tables.NotificationRoutingRules);
         b.HasKey(x => x.Id);
         b.Property(x => x.Id).ValueGeneratedNever();
         b.Property(x => x.Name).HasMaxLength(128);

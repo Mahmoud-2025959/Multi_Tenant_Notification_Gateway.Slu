@@ -38,7 +38,7 @@ public sealed class UserPreferenceService(IApplicationDbContext db, ITenantConte
     private (Guid TenantId, string UserId) Caller()
     {
         var tenantId = tenant.RequireTenantId();
-        var userId = tenant.UserId ?? throw new TenantAccessDeniedException("The token has no user id (sub).");
+        var userId = tenant.UserId ?? throw new TenantAccessDeniedException(AppMessages.Access.NoUserId);
         return (tenantId, userId);
     }
 

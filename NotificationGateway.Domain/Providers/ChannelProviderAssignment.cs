@@ -13,7 +13,7 @@ public sealed class ChannelProviderAssignment : Entity, ITenantOwned
 
     public ChannelProviderAssignment(Guid tenantId, NotificationChannel channel, Guid providerConfigurationId, int order)
     {
-        if (order < 0) throw new DomainException("assignment.order", "Order must be >= 0.");
+        if (order < 0) throw new DomainException(DomainMessages.Provider.NegativeOrder);
         TenantId = tenantId;
         Channel = channel;
         ProviderConfigurationId = providerConfigurationId;

@@ -12,12 +12,20 @@ public sealed class NotificationQuota : Entity, ITenantOwned
 
     public NotificationQuota(Guid tenantId, NotificationChannel? channel, QuotaPeriod period, long limit)
     {
-        if (limit < 0) throw new DomainException("quota.limit", "Quota limit must be >= 0.");
+        if (limit < 0) throw new DomainException(DomainMessages.Quota.NegativeLimit);
         TenantId = tenantId;
         Channel = channel;
         Period = period;
         Limit = limit;
     }
+
+    /// <summary>Counter key of a quota that covers every channel (see <see cref="QuotaUsage"/>).</summary>
+    public const string AllChannelsKey = "*";
+
+    /// <summary>Counter key of this quota: the channel name, or <see cref="AllChannelsKey"/>.</summary>
+    public string ChannelKey => CounterKey(Channel);
+
+    public static string CounterKey(NotificationChannel? channel) => channel?.ToString() ?? AllChannelsKey;
 
     public Guid TenantId { get; private set; }
     public NotificationChannel? Channel { get; private set; }
@@ -26,7 +34,7 @@ public sealed class NotificationQuota : Entity, ITenantOwned
 
     public void UpdateLimit(long limit)
     {
-        if (limit < 0) throw new DomainException("quota.limit", "Quota limit must be >= 0.");
+        if (limit < 0) throw new DomainException(DomainMessages.Quota.NegativeLimit);
         Limit = limit;
     }
 
@@ -34,7 +42,7 @@ public sealed class NotificationQuota : Entity, ITenantOwned
     public void AdjustLimit(long delta)
     {
         var next = Limit + delta;
-        if (next < 0) throw new DomainException("quota.limit_below_zero", $"Lowering the limit by {-delta} would make it negative (current limit {Limit}).");
+        if (next < 0) throw new DomainException(DomainMessages.Quota.LimitBelowZero, -delta, Limit);
         Limit = next;
     }
 
@@ -52,8 +60,8 @@ public sealed class NotificationQuota : Entity, ITenantOwned
 
     public static string PeriodKey(QuotaPeriod period, DateTimeOffset utcNow) => period switch
     {
-        QuotaPeriod.Daily => utcNow.UtcDateTime.ToString("yyyy-MM-dd"),
-        QuotaPeriod.Monthly => utcNow.UtcDateTime.ToString("yyyy-MM"),
+        QuotaPeriod.Daily => utcNow.UtcDateTime.ToString(DomainDefaults.DailyPeriodKeyFormat),
+        QuotaPeriod.Monthly => utcNow.UtcDateTime.ToString(DomainDefaults.MonthlyPeriodKeyFormat),
         _ => throw new ArgumentOutOfRangeException(nameof(period))
     };
 }

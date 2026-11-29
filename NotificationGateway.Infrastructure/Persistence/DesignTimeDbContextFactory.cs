@@ -14,8 +14,8 @@ internal sealed class DesignTimeDbContextFactory : IDesignTimeDbContextFactory<N
 {
     public NotificationGatewayDbContext CreateDbContext(string[] args)
     {
-        var connectionString = Environment.GetEnvironmentVariable("NG_DESIGN_CONNECTION")
-            ?? "Server=(localdb)\\MSSQLLocalDB;Database=NotificationGateway;Trusted_Connection=True;TrustServerCertificate=True";
+        var connectionString = Environment.GetEnvironmentVariable(ConfigurationKeys.DesignConnectionVariable)
+            ?? ConfigurationKeys.DefaultDesignConnection;
 
         var options = new DbContextOptionsBuilder<NotificationGatewayDbContext>()
             .UseSqlServer(connectionString, sql => sql.MigrationsAssembly(typeof(NotificationGatewayDbContext).Assembly.FullName))

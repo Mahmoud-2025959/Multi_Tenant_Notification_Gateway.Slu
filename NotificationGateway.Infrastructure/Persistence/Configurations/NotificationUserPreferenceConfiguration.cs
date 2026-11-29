@@ -9,7 +9,7 @@ internal sealed class NotificationUserPreferenceConfiguration : IEntityTypeConfi
 {
     public void Configure(EntityTypeBuilder<NotificationUserPreference> b)
     {
-        b.ToTable("NotificationUserPreferences");
+        b.ToTable(DbSchema.Tables.NotificationUserPreferences);
         b.HasKey(x => x.Id);
         b.Property(x => x.Id).ValueGeneratedNever();
         b.Property(x => x.UserId).HasMaxLength(128).IsRequired();

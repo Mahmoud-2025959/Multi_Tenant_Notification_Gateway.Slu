@@ -9,7 +9,7 @@ internal sealed class InAppNotificationConfiguration : IEntityTypeConfiguration<
 {
     public void Configure(EntityTypeBuilder<InAppNotification> b)
     {
-        b.ToTable("InAppNotifications");
+        b.ToTable(DbSchema.Tables.InAppNotifications);
         b.HasKey(x => x.Id);
         b.Property(x => x.Id).ValueGeneratedNever();
         b.Property(x => x.UserId).HasMaxLength(128).IsRequired();

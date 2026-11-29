@@ -34,7 +34,12 @@ internal sealed class AuditTrailBuilder(ITenantContext tenant, TimeProvider cloc
         typeof(NotificationUserPreference)
     };
 
-    private static readonly HashSet<string> IgnoredProperties = new(StringComparer.Ordinal) { "RowVersion", "UpdatedAt" };
+    private static readonly HashSet<string> IgnoredProperties = new(StringComparer.Ordinal) { nameof(TenantProviderConfiguration.RowVersion), nameof(TenantProviderConfiguration.UpdatedAt) };
+
+    /// <summary>Property names containing this word are never written to the audit log.</summary>
+    private const string SecretMarker = "Secret";
+    private const string RedactedValue = "***";
+    private const string KeySeparator = ",";
 
     public void Capture(ChangeTracker changeTracker)
     {
@@ -53,8 +58,8 @@ internal sealed class AuditTrailBuilder(ITenantContext tenant, TimeProvider cloc
                 if (IgnoredProperties.Contains(name)) continue;
                 if (entry.State == EntityState.Modified && !property.IsModified) continue;
 
-                var redact = name.Contains("Secret", StringComparison.OrdinalIgnoreCase);
-                object? Show(object? v) => redact ? (v is null ? null : "***") : v;
+                var redact = name.Contains(SecretMarker, StringComparison.OrdinalIgnoreCase);
+                object? Show(object? v) => redact ? (v is null ? null : RedactedValue) : v;
 
                 changes[name] = entry.State switch
                 {
@@ -74,7 +79,7 @@ internal sealed class AuditTrailBuilder(ITenantContext tenant, TimeProvider cloc
                 _ => (Guid?)null
             };
 
-            var key = string.Join(",", entry.Properties.Where(p => p.Metadata.IsPrimaryKey()).Select(p => p.CurrentValue?.ToString()));
+            var key = string.Join(KeySeparator, entry.Properties.Where(p => p.Metadata.IsPrimaryKey()).Select(p => p.CurrentValue?.ToString()));
 
             logs.Add(new AuditLog(
                 tenantId,

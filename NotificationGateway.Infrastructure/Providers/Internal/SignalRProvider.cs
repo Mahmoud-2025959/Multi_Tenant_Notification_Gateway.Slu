@@ -13,26 +13,30 @@ namespace NotificationGateway.Infrastructure.Providers;
 public sealed class SignalRProvider(IRealtimePublisher publisher, TimeProvider clock) : ProviderBase
 {
     public const string Key = "signalr";
+    public const string DisplayName = "SignalR real-time";
+
+    /// <summary>Provider message id = this prefix + delivery id (SignalR has no message id of its own).</summary>
+    public const string MessageIdPrefix = "signalr-";
     public override string ProviderName => Key;
     public override NotificationChannel Channel => NotificationChannel.SignalR;
-    public override ProviderDescriptor Descriptor { get; } = new("SignalR real-time", ProviderCapabilities.IdempotencyKey,
+    public override ProviderDescriptor Descriptor { get; } = new(DisplayName, ProviderCapabilities.IdempotencyKey,
         Array.Empty<string>(), Array.Empty<string>());
 
     public override async Task<NotificationResult> SendAsync(NotificationMessage message, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(message.RecipientUserId))
-            return NotificationResult.RecipientRejected("no_user", "SignalR notifications need a recipient userId.");
+            return NotificationResult.RecipientRejected(ProviderMessages.NoUser, null, NotificationChannel.SignalR);
 
         try
         {
             await publisher.PublishToUserAsync(message.TenantId, message.RecipientUserId, new RealtimeMessage(message.DeliveryId,
                 message.NotificationId, message.NotificationType, message.Priority.ToString(), message.Subject, message.Body, clock.GetUtcNow()), ct);
-            return NotificationResult.Accepted($"signalr-{message.DeliveryId:N}");
+            return NotificationResult.Accepted(MessageIdPrefix + message.DeliveryId.ToString("N"));
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
-            return NotificationResult.Transient("signalr_error", ex.Message);
+            return NotificationResult.Transient(ProviderErrorCodes.SignalRError, ex.Message);
         }
     }
 }

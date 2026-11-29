@@ -8,7 +8,7 @@ internal sealed class NotificationDeliveryConfiguration : IEntityTypeConfigurati
 {
     public void Configure(EntityTypeBuilder<NotificationDelivery> b)
     {
-        b.ToTable("NotificationDeliveries");
+        b.ToTable(DbSchema.Tables.NotificationDeliveries);
         b.HasKey(x => x.Id);
         b.Property(x => x.Id).ValueGeneratedNever();
         b.HasAlternateKey(x => new { x.TenantId, x.Id });
@@ -23,7 +23,7 @@ internal sealed class NotificationDeliveryConfiguration : IEntityTypeConfigurati
         b.Property(x => x.LastError).HasMaxLength(1000);
         b.Property(x => x.Address).HasMaxLength(512);
         b.Property(x => x.Subject).HasMaxLength(512);
-        b.Property(x => x.Body).HasColumnType("nvarchar(max)");
+        b.Property(x => x.Body).HasColumnType(DbSchema.MaxText);
         b.Property(x => x.RowVersion).IsRowVersion();
         b.Ignore(x => x.IsTerminal);
         b.Ignore(x => x.AttemptsExhausted);
@@ -42,15 +42,15 @@ internal sealed class NotificationDeliveryConfiguration : IEntityTypeConfigurati
         // Dispatcher: "due work" scan.
         b.HasIndex(x => new { x.Status, x.NextAttemptAt })
             .IncludeProperties(x => new { x.TenantId, x.Priority })
-            .HasDatabaseName("IX_Deliveries_Due");
+            .HasDatabaseName(DbSchema.Indexes.DeliveriesDue);
 
         // Recovery: expired leases.
-        b.HasIndex(x => new { x.Status, x.LockedUntil }).HasDatabaseName("IX_Deliveries_Lease");
+        b.HasIndex(x => new { x.Status, x.LockedUntil }).HasDatabaseName(DbSchema.Indexes.DeliveriesLease);
 
         // Webhooks: match a provider callback to a delivery of the owning configuration.
         b.HasIndex(x => new { x.LastProviderConfigurationId, x.ProviderMessageId })
-            .HasFilter("[ProviderMessageId] IS NOT NULL")
-            .HasDatabaseName("IX_Deliveries_ProviderMessage");
+            .HasFilter(DbSchema.Filters.ProviderMessageIdNotNull)
+            .HasDatabaseName(DbSchema.Indexes.DeliveriesProviderMessage);
 
         // Reports.
         b.HasIndex(x => new { x.TenantId, x.CreatedAt }).IncludeProperties(x => new { x.Channel, x.Status, x.LastProviderKey });

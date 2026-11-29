@@ -50,7 +50,7 @@ public sealed class RabbitMqConnection(IOptions<RabbitMqOptions> options, ILogge
         try
         {
             _connection?.Dispose();
-            _connection = CreateConnection("notification-gateway-publisher", automaticRecovery: true);
+            _connection = CreateConnection(RabbitMqOptions.PublisherConnectionName, automaticRecovery: true);
             return _connection;
         }
         catch (Exception ex)
@@ -79,7 +79,7 @@ public sealed class RabbitMqConnection(IOptions<RabbitMqOptions> options, ILogge
                 }
                 var props = _publishChannel.CreateBasicProperties();
                 props.Persistent = false;   // a wake-up has no value after a broker restart: the DB poll covers it
-                props.ContentType = "application/json";
+                props.ContentType = System.Net.Mime.MediaTypeNames.Application.Json;
                 _publishChannel.BasicPublish(Options.Exchange, routingKey, props, Encoding.UTF8.GetBytes(payload));
                 _publishChannel.WaitForConfirmsOrDie(TimeSpan.FromSeconds(5));
                 return true;

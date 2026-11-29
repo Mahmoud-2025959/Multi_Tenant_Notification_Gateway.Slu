@@ -20,7 +20,7 @@ namespace Multi_Tenant_Notification_Gateway.Controllers;
 /// and a keep-alive comment line (<see cref="RealtimeStreamOptions.KeepAliveSeconds"/>, 15 s by default) so proxies do not close an idle stream.</para>
 /// </summary>
 [ApiController]
-[Route("api/me/notifications/stream")]
+[Route(RealtimeRoutes.StreamRoute)]
 [Authorize(Policy = Policies.TenantMember)]
 public sealed class RealtimeStreamController(
     RealtimeStreamBroker broker,
@@ -30,7 +30,20 @@ public sealed class RealtimeStreamController(
     IOptions<RealtimeStreamOptions> options,
     ILogger<RealtimeStreamController> logger) : ControllerBase
 {
-    public const string Path = "/api/me/notifications/stream";
+    public const string Path = RealtimeRoutes.Stream;
+
+    /// <summary>Server-Sent Events wire format.</summary>
+    private static class Sse
+    {
+        public const string ContentType = "text/event-stream; charset=utf-8";
+        public const string NoCache = "no-cache, no-store";
+        public const string RetryFormat = "retry: {0}\n\n";
+        public const string KeepAliveComment = ": keep-alive\n\n";
+        public const string EventFormat = "event: {0}\ndata: {1}\n\n";
+        public const string EventWithIdFormat = "id: {2}\nevent: {0}\ndata: {1}\n\n";
+        public const string ReadyEvent = "ready";
+        public const string DisableProxyBuffering = "no";
+    }
     private TimeSpan KeepAlive => TimeSpan.FromSeconds(options.Value.KeepAliveSeconds);
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
@@ -42,13 +55,13 @@ public sealed class RealtimeStreamController(
     public async Task Stream(CancellationToken ct)
     {
         var tenantId = tenant.RequireTenantId();
-        var userId = tenant.UserId ?? throw new TenantAccessDeniedException("The token has no user id (sub).");
+        var userId = tenant.UserId ?? throw new TenantAccessDeniedException(AppMessages.Access.NoUserId);
         var group = NotificationHub.GroupFor(tenantId, userId);
 
         Response.StatusCode = StatusCodes.Status200OK;
-        Response.ContentType = "text/event-stream; charset=utf-8";
-        Response.Headers.CacheControl = "no-cache, no-store";
-        Response.Headers["X-Accel-Buffering"] = "no";   // nginx: do not buffer the stream
+        Response.ContentType = Sse.ContentType;
+        Response.Headers.CacheControl = Sse.NoCache;
+        Response.Headers[HttpHeaderNames.AccelBuffering] = Sse.DisableProxyBuffering;   // nginx: do not buffer the stream
         HttpContext.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
 
         // Subscribe BEFORE reading the unread count, so nothing published in between is missed.
@@ -58,8 +71,8 @@ public sealed class RealtimeStreamController(
 
         try
         {
-            await Response.WriteAsync($"retry: {options.Value.ClientRetryMilliseconds}\n\n", ct);   // client reconnect delay
-            await WriteEventAsync("ready", null, new { unread = await inbox.UnreadCountAsync(ct), keepAliveSeconds = (int)KeepAlive.TotalSeconds }, ct);
+            await Response.WriteAsync(string.Format(Sse.RetryFormat, options.Value.ClientRetryMilliseconds), ct);   // client reconnect delay
+            await WriteEventAsync(Sse.ReadyEvent, null, new { unread = await inbox.UnreadCountAsync(ct), keepAliveSeconds = (int)KeepAlive.TotalSeconds }, ct);
 
             while (!ct.IsCancellationRequested)
             {
@@ -69,11 +82,11 @@ public sealed class RealtimeStreamController(
                 {
                     if (!await subscription.Reader.WaitToReadAsync(wait.Token)) break;   // broker completed the stream
                     while (subscription.Reader.TryRead(out var message))
-                        await WriteEventAsync("notification", message.NotificationId.ToString(), message, ct);
+                        await WriteEventAsync(RealtimeRoutes.NotificationEvent, message.NotificationId.ToString(), message, ct);
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
-                    await Response.WriteAsync(": keep-alive\n\n", ct);
+                    await Response.WriteAsync(Sse.KeepAliveComment, ct);
                     await Response.Body.FlushAsync(ct);
                 }
             }
@@ -92,7 +105,7 @@ public sealed class RealtimeStreamController(
     private async Task WriteEventAsync(string eventName, string? id, object payload, CancellationToken ct)
     {
         var data = JsonSerializer.Serialize(payload, Json);   // single line: JSON never contains raw newlines
-        var frame = id is null ? $"event: {eventName}\ndata: {data}\n\n" : $"id: {id}\nevent: {eventName}\ndata: {data}\n\n";
+        var frame = string.Format(id is null ? Sse.EventFormat : Sse.EventWithIdFormat, eventName, data, id);
         await Response.WriteAsync(frame, ct);
         await Response.Body.FlushAsync(ct);
     }

@@ -8,7 +8,7 @@ internal sealed class TenantConfiguration : IEntityTypeConfiguration<Tenant>
 {
     public void Configure(EntityTypeBuilder<Tenant> b)
     {
-        b.ToTable("Tenants");
+        b.ToTable(DbSchema.Tables.Tenants);
         b.HasKey(x => x.Id);
         b.Property(x => x.Id).ValueGeneratedNever();
         b.Property(x => x.Code).HasMaxLength(64).IsRequired();

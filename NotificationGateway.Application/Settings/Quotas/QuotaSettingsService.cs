@@ -13,8 +13,8 @@ namespace NotificationGateway.Application.Settings;
 public sealed class QuotaSettingsService(IApplicationDbContext db, ITenantContext tenant, TimeProvider clock)
 {
     private static readonly Dictionary<string, Func<QuotaDto, object?>> QuotaSort = PagingExtensions.Fields<Func<QuotaDto, object?>>(
-        ("channel", q => q.Channel?.ToString() ?? ""), ("period", q => q.Period), ("limit", q => q.Limit),
-        ("used", q => q.UsedInCurrentPeriod), ("usagePercent", q => q.UsagePercent), ("remaining", q => q.Remaining));
+        (SortFields.Channel, q => q.Channel?.ToString() ?? string.Empty), (SortFields.Period, q => q.Period), (SortFields.Limit, q => q.Limit),
+        (SortFields.Used, q => q.UsedInCurrentPeriod), (SortFields.UsagePercent, q => q.UsagePercent), (SortFields.Remaining, q => q.Remaining));
 
     /// <summary>All quotas of the current tenant with live usage (used by the summary report).</summary>
     public async Task<IReadOnlyList<QuotaDto>> ListAsync(CancellationToken ct)
@@ -32,14 +32,14 @@ public sealed class QuotaSettingsService(IApplicationDbContext db, ITenantContex
         if (q.Channel is not null) items = items.Where(x => x.Channel == q.Channel);
         if (q.Period is not null) items = items.Where(x => x.Period == q.Period);
         if (q.MinUsagePercent is not null) items = items.Where(x => x.UsagePercent >= q.MinUsagePercent);
-        if (q.Term is { } term) items = items.Where(x => (x.Channel?.ToString() ?? "all").Has(term));
-        return items.SortBy(q, QuotaSort, "channel", defaultDescending: false).ToPaged(q);
+        if (q.Term is { } term) items = items.Where(x => (x.Channel?.ToString() ?? AppMessages.Phrases.AllChannels.Template).Has(term));
+        return items.SortBy(q, QuotaSort, SortFields.Channel, defaultDescending: false).ToPaged(q);
     }
 
     public async Task<QuotaDto> GetAsync(Guid id, CancellationToken ct)
     {
         tenant.RequireTenantId();
-        var quota = await db.Quotas.AsNoTracking().FirstOrDefaultAsync(q => q.Id == id, ct) ?? throw new NotFoundException("Quota", id);
+        var quota = await db.Quotas.AsNoTracking().FirstOrDefaultAsync(q => q.Id == id, ct) ?? throw new NotFoundException(ResourceType.Quota, id);
         return await ToDtoAsync(quota, ct);
     }
 
@@ -65,11 +65,11 @@ public sealed class QuotaSettingsService(IApplicationDbContext db, ITenantContex
     {
         tenant.RequireTenantId();
         if ((request.Limit is null) == (request.AdjustBy is null))
-            throw RequestValidationException.For("Limit", "Give exactly one of Limit or AdjustBy.");
+            throw RequestValidationException.For(nameof(request.Limit), AppMessages.Quotas.AdjustExactlyOne);
         if (request.AdjustBy == 0)
-            throw RequestValidationException.For("AdjustBy", "AdjustBy cannot be 0.");
+            throw RequestValidationException.For(nameof(request.AdjustBy), AppMessages.Quotas.AdjustByZero);
 
-        var quota = await db.Quotas.FirstOrDefaultAsync(q => q.Id == id, ct) ?? throw new NotFoundException("Quota", id);
+        var quota = await db.Quotas.FirstOrDefaultAsync(q => q.Id == id, ct) ?? throw new NotFoundException(ResourceType.Quota, id);
         if (request.Limit is not null) quota.UpdateLimit(request.Limit.Value);
         else quota.AdjustLimit(request.AdjustBy!.Value);
         await db.SaveChangesAsync(ct);
@@ -80,7 +80,7 @@ public sealed class QuotaSettingsService(IApplicationDbContext db, ITenantContex
     public async Task<QuotaDto> ResetUsageAsync(Guid id, CancellationToken ct)
     {
         tenant.RequireTenantId();
-        var quota = await db.Quotas.FirstOrDefaultAsync(q => q.Id == id, ct) ?? throw new NotFoundException("Quota", id);
+        var quota = await db.Quotas.FirstOrDefaultAsync(q => q.Id == id, ct) ?? throw new NotFoundException(ResourceType.Quota, id);
         var now = clock.GetUtcNow();
         var channelKey = ChannelKey(quota.Channel);
         var periodKey = NotificationQuota.PeriodKey(quota.Period, now);
@@ -95,7 +95,7 @@ public sealed class QuotaSettingsService(IApplicationDbContext db, ITenantContex
 
     public async Task DeleteAsync(Guid id, CancellationToken ct)
     {
-        var quota = await db.Quotas.FirstOrDefaultAsync(q => q.Id == id, ct) ?? throw new NotFoundException("Quota", id);
+        var quota = await db.Quotas.FirstOrDefaultAsync(q => q.Id == id, ct) ?? throw new NotFoundException(ResourceType.Quota, id);
         db.Quotas.Remove(quota);
         await db.SaveChangesAsync(ct);
     }
@@ -103,7 +103,7 @@ public sealed class QuotaSettingsService(IApplicationDbContext db, ITenantContex
     /// <summary>Platform view: every tenant's quotas and how close each is to its limit. SystemAdmin only.</summary>
     public async Task<PagedResult<TenantQuotaDto>> ListAllTenantsAsync(AdminQuotaListQuery q, CancellationToken ct)
     {
-        if (!tenant.IsSystemAdmin) throw new TenantAccessDeniedException("System administrators only.");
+        if (!tenant.IsSystemAdmin) throw new TenantAccessDeniedException(AppMessages.Access.SystemAdminOnly);
         using var systemScope = tenant.BeginSystemScope();
         var now = clock.GetUtcNow();
 
@@ -129,9 +129,9 @@ public sealed class QuotaSettingsService(IApplicationDbContext db, ITenantContex
         if (q.ExceededOnly == true) rows = rows.Where(r => r.Quota.IsExceeded || r.Quota.Remaining == 0);
 
         var sort = PagingExtensions.Fields<Func<TenantQuotaDto, object?>>(
-            ("tenantCode", r => r.TenantCode), ("usagePercent", r => r.Quota.UsagePercent), ("remaining", r => r.Quota.Remaining),
-            ("limit", r => r.Quota.Limit), ("used", r => r.Quota.UsedInCurrentPeriod));
-        return rows.SortBy(q, sort, "usagePercent", defaultDescending: true).ToPaged(q);
+            (SortFields.TenantCode, r => r.TenantCode), (SortFields.UsagePercent, r => r.Quota.UsagePercent), (SortFields.Remaining, r => r.Quota.Remaining),
+            (SortFields.Limit, r => r.Quota.Limit), (SortFields.Used, r => r.Quota.UsedInCurrentPeriod));
+        return rows.SortBy(q, sort, SortFields.UsagePercent, defaultDescending: true).ToPaged(q);
     }
 
     private async Task<QuotaDto> ToDtoAsync(NotificationQuota quota, CancellationToken ct)
@@ -151,7 +151,7 @@ public sealed class QuotaSettingsService(IApplicationDbContext db, ITenantContex
         return usages.FirstOrDefault(u => u.ChannelKey == channelKey && u.PeriodKey == periodKey)?.Used ?? 0;
     }
 
-    private static string ChannelKey(NotificationChannel? channel) => channel?.ToString() ?? "*";
+    private static string ChannelKey(NotificationChannel? channel) => NotificationQuota.CounterKey(channel);
 
     private static QuotaDto ToDto(NotificationQuota q, long used, DateTimeOffset now)
     {

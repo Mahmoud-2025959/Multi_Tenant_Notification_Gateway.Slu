@@ -1,3 +1,4 @@
+using NotificationGateway.Domain.Common;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using NotificationGateway.Application.Abstractions;
@@ -24,14 +25,14 @@ public sealed class ProviderConfigurationService(
     // ---------------------------------------------------------------- catalog
 
     private static readonly Dictionary<string, Func<ProviderCatalogDto, object?>> CatalogSort = PagingExtensions.Fields<Func<ProviderCatalogDto, object?>>(
-        ("key", p => p.Key), ("channel", p => p.Channel), ("displayName", p => p.DisplayName), ("cost", p => p.EstimatedCostPerMessage ?? -1));
+        (SortFields.Key, p => p.Key), (SortFields.Channel, p => p.Channel), (SortFields.DisplayName, p => p.DisplayName), (SortFields.Cost, p => p.EstimatedCostPerMessage ?? -1));
 
     private static readonly Dictionary<string, Func<IQueryable<TenantProviderConfiguration>, bool, IQueryable<TenantProviderConfiguration>>> ConfigSort = PagingExtensions.Fields(
-        ("channel", PagingExtensions.By<TenantProviderConfiguration, NotificationChannel>(c => c.Channel)),
-        ("name", PagingExtensions.By<TenantProviderConfiguration, string>(c => c.Name)),
-        ("providerKey", PagingExtensions.By<TenantProviderConfiguration, string>(c => c.ProviderKey)),
-        ("createdAt", PagingExtensions.By<TenantProviderConfiguration, DateTimeOffset>(c => c.CreatedAt)),
-        ("updatedAt", PagingExtensions.By<TenantProviderConfiguration, DateTimeOffset>(c => c.UpdatedAt)));
+        (SortFields.Channel, PagingExtensions.By<TenantProviderConfiguration, NotificationChannel>(c => c.Channel)),
+        (SortFields.Name, PagingExtensions.By<TenantProviderConfiguration, string>(c => c.Name)),
+        (SortFields.ProviderKey, PagingExtensions.By<TenantProviderConfiguration, string>(c => c.ProviderKey)),
+        (SortFields.CreatedAt, PagingExtensions.By<TenantProviderConfiguration, DateTimeOffset>(c => c.CreatedAt)),
+        (SortFields.UpdatedAt, PagingExtensions.By<TenantProviderConfiguration, DateTimeOffset>(c => c.UpdatedAt)));
 
     public async Task<PagedResult<ProviderCatalogDto>> CatalogAsync(ProviderCatalogQuery q, CancellationToken ct)
     {
@@ -40,7 +41,7 @@ public sealed class ProviderConfigurationService(
         if (q.IsEnabled is not null) items = items.Where(p => p.IsEnabled == q.IsEnabled);
         if (q.Capability is { } capability) items = items.Where(p => (p.Capabilities & capability) == capability);
         if (q.Term is { } term) items = items.Where(p => p.Key.Has(term) || p.DisplayName.Has(term));
-        return items.SortBy(q, CatalogSort, "key", defaultDescending: false).ToPaged(q);
+        return items.SortBy(q, CatalogSort, SortFields.Key, defaultDescending: false).ToPaged(q);
     }
 
     public async Task<IReadOnlyList<ProviderCatalogDto>> CatalogAsync(CancellationToken ct)
@@ -58,7 +59,7 @@ public sealed class ProviderConfigurationService(
 
     public async Task UpdateCatalogEntryAsync(string key, UpdateCatalogEntryRequest request, CancellationToken ct)
     {
-        var provider = await db.NotificationProviders.FirstOrDefaultAsync(p => p.Key == key, ct) ?? throw new NotFoundException("Provider", key);
+        var provider = await db.NotificationProviders.FirstOrDefaultAsync(p => p.Key == key, ct) ?? throw new NotFoundException(ResourceType.Provider, key);
         provider.SetEnabled(request.IsEnabled);
         provider.SetPricing(request.EstimatedCostPerMessage, request.CostCurrency);
         await db.SaveChangesAsync(ct);
@@ -76,14 +77,14 @@ public sealed class ProviderConfigurationService(
         if (q.Term is { } term)
             query = query.Where(c => c.Name.Contains(term) || c.ProviderKey.Contains(term) || (c.SenderIdentity != null && c.SenderIdentity.Contains(term)));
 
-        var page = await query.SortBy(q, ConfigSort, "channel", defaultDescending: false).ToPagedAsync(q, ct);
+        var page = await query.SortBy(q, ConfigSort, SortFields.Channel, defaultDescending: false).ToPagedAsync(q, ct);
         var prices = await CatalogPricesAsync(ct);
         return page.Map(c => ToDto(c, prices));
     }
 
     public async Task<ProviderConfigurationDto> GetAsync(Guid id, CancellationToken ct) =>
         ToDto(await db.ProviderConfigurations.AsNoTracking().FirstOrDefaultAsync(c => c.Id == id, ct)
-              ?? throw new NotFoundException("ProviderConfiguration", id), await CatalogPricesAsync(ct));
+              ?? throw new NotFoundException(ResourceType.ProviderConfiguration, id), await CatalogPricesAsync(ct));
 
     public async Task<ProviderConfigurationDto> CreateAsync(CreateProviderConfigurationRequest request, CancellationToken ct)
     {
@@ -92,7 +93,7 @@ public sealed class ProviderConfigurationService(
         Guard.MaxLength(request.Name, 128, nameof(request.Name));
 
         if (request.Shared && !tenant.IsSystemAdmin)
-            throw new TenantAccessDeniedException("Only system administrators can create shared provider configurations.");
+            throw new TenantAccessDeniedException(AppMessages.Access.SharedProvidersAdminOnly);
 
         Guid? ownerTenantId = request.Shared ? null : tenant.RequireTenantId();
         var adapter = await RequireUsableAdapterAsync(request.ProviderKey, ct);
@@ -103,7 +104,7 @@ public sealed class ProviderConfigurationService(
         await ValidateEndpointsAsync(settings, ct);
 
         var configuration = new TenantProviderConfiguration(ownerTenantId, adapter.ProviderName, adapter.Channel, request.Name.Trim(),
-            settings.GetRawText(), encryptedSecrets: "pending", request.SenderIdentity, clock.GetUtcNow());
+            settings.GetRawText(), encryptedSecrets: MessageFormatting.PendingSecret, request.SenderIdentity, clock.GetUtcNow());
 
         // The envelope is bound to the row id (AAD), so it can only be produced once the id exists.
         configuration.ReplaceEnvelope(Protect(configuration.Id, secrets));
@@ -151,7 +152,7 @@ public sealed class ProviderConfigurationService(
     /// <summary>Re-encrypts every envelope written with a retired master key (keeps value and version).</summary>
     public async Task<int> ReEncryptAllAsync(CancellationToken ct)
     {
-        if (!tenant.IsSystemAdmin) throw new TenantAccessDeniedException("Only system administrators can re-encrypt secrets.");
+        if (!tenant.IsSystemAdmin) throw new TenantAccessDeniedException(AppMessages.Access.ReencryptAdminOnly);
         using var tenantScope = tenant.BeginSystemScope();   // must see every tenant's rows
         var count = 0;
         var rows = await db.ProviderConfigurations.ToListAsync(ct);
@@ -189,16 +190,16 @@ public sealed class ProviderConfigurationService(
         var tenantId = tenant.RequireTenantId();
         var ids = request.ProviderConfigurationIds ?? Array.Empty<Guid>();
         if (ids.Distinct().Count() != ids.Count)
-            throw RequestValidationException.For(nameof(request.ProviderConfigurationIds), "A configuration can appear only once in the chain.");
+            throw RequestValidationException.For(nameof(request.ProviderConfigurationIds), AppMessages.Providers.DuplicateInChain);
 
         var configs = await db.ProviderConfigurations.Where(c => ids.Contains(c.Id)).ToListAsync(ct);
         foreach (var id in ids)
         {
-            var config = configs.FirstOrDefault(c => c.Id == id) ?? throw new NotFoundException("ProviderConfiguration", id);
+            var config = configs.FirstOrDefault(c => c.Id == id) ?? throw new NotFoundException(ResourceType.ProviderConfiguration, id);
             if (config.Channel != channel)
-                throw RequestValidationException.For(nameof(request.ProviderConfigurationIds), $"Configuration {id} is for {config.Channel}, not {channel}.");
+                throw RequestValidationException.For(nameof(request.ProviderConfigurationIds), AppMessages.Providers.WrongChannel, id, config.Channel, channel);
             if (!config.IsActive)
-                throw RequestValidationException.For(nameof(request.ProviderConfigurationIds), $"Configuration {id} is inactive.");
+                throw RequestValidationException.For(nameof(request.ProviderConfigurationIds), AppMessages.Providers.Inactive, id);
         }
 
         await unitOfWork.ExecuteInTransactionAsync(async token =>
@@ -219,40 +220,38 @@ public sealed class ProviderConfigurationService(
     // ---------------------------------------------------------------- helpers
 
     private async Task<TenantProviderConfiguration> FindAsync(Guid id, CancellationToken ct) =>
-        await db.ProviderConfigurations.FirstOrDefaultAsync(c => c.Id == id, ct) ?? throw new NotFoundException("ProviderConfiguration", id);
+        await db.ProviderConfigurations.FirstOrDefaultAsync(c => c.Id == id, ct) ?? throw new NotFoundException(ResourceType.ProviderConfiguration, id);
 
     private async Task<INotificationProvider> RequireUsableAdapterAsync(string providerKey, CancellationToken ct)
     {
         if (!registry.TryGet(providerKey, out var adapter))
-            throw RequestValidationException.For("ProviderKey", $"Unknown provider '{providerKey}'.");
+            throw RequestValidationException.For(ValidationFields.ProviderKey, AppMessages.Providers.Unknown, providerKey);
 
         var catalog = await db.NotificationProviders.AsNoTracking().FirstOrDefaultAsync(p => p.Key == adapter.ProviderName, ct);
         if (catalog is { IsEnabled: false })
-            throw RequestValidationException.For("ProviderKey", $"Provider '{providerKey}' is disabled by the platform.");
+            throw RequestValidationException.For(ValidationFields.ProviderKey, AppMessages.Providers.DisabledByPlatform, providerKey);
         return adapter;
     }
 
     private static JsonElement NormalizeSettings(JsonElement? settings)
     {
         if (settings is null || settings.Value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
-            return JsonDocument.Parse("{}").RootElement;
+            return JsonDefaults.EmptyObject;
         if (settings.Value.ValueKind != JsonValueKind.Object)
-            throw RequestValidationException.For("Settings", "Settings must be a JSON object.");
+            throw RequestValidationException.For(ValidationFields.Settings, AppMessages.Validation.JsonObjectRequired, ValidationFields.Settings);
         return settings.Value;
     }
 
     private static void ValidateWithAdapter(INotificationProvider adapter, JsonElement settings, IReadOnlyDictionary<string, string> secrets)
     {
         var errors = adapter.ValidateConfiguration(settings, secrets);
-        if (errors.Count > 0)
-            throw new RequestValidationException(new Dictionary<string, string[]> { ["Configuration"] = errors.ToArray() });
+        if (errors.Count > 0) throw new RequestValidationException(errors);
     }
 
     private async Task ValidateEndpointsAsync(JsonElement settings, CancellationToken ct)
     {
         var errors = await endpointValidator.ValidateAsync(settings, ct);
-        if (errors.Count > 0)
-            throw new RequestValidationException(new Dictionary<string, string[]> { ["Settings"] = errors.ToArray() });
+        if (errors.Count > 0) throw new RequestValidationException(errors);
     }
 
     private string Protect(Guid configurationId, IReadOnlyDictionary<string, string> secrets) =>
@@ -279,16 +278,16 @@ public sealed class ProviderConfigurationService(
         if (c.CostPerMessage is not null)
         {
             effective = (c.CostPerMessage, c.CostCurrency);
-            source = "configuration";
+            source = PriceSources.Configuration;
         }
         else if (catalogPrices.TryGetValue(c.ProviderKey, out var listPrice) && listPrice.Cost is not null)
         {
             effective = listPrice;
-            source = "catalog";
+            source = PriceSources.Catalog;
         }
 
         return new ProviderConfigurationDto(c.Id, c.IsShared, c.ProviderKey, c.Channel, c.Name,
-            JsonDocument.Parse(string.IsNullOrWhiteSpace(c.SettingsJson) ? "{}" : c.SettingsJson).RootElement,
+            JsonDocument.Parse(string.IsNullOrWhiteSpace(c.SettingsJson) ? DomainDefaults.EmptyJsonObject : c.SettingsJson).RootElement,
             names, c.SecretVersion, c.SecretsUpdatedAt, c.SenderIdentity, c.IsActive, c.CreatedAt, c.UpdatedAt,
             c.CostPerMessage, c.CostCurrency, effective.Cost, effective.Currency, source);
     }

@@ -10,7 +10,7 @@ internal sealed class NotificationWebhookConfiguration : IEntityTypeConfiguratio
 {
     public void Configure(EntityTypeBuilder<NotificationWebhook> b)
     {
-        b.ToTable("NotificationWebhooks");
+        b.ToTable(DbSchema.Tables.NotificationWebhooks);
         b.HasKey(x => x.Id);
         b.Property(x => x.Id).ValueGeneratedNever();
         b.Property(x => x.ProviderKey).HasMaxLength(64);
