@@ -5,11 +5,12 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using Multi_Tenant_Notification_Gateway.Auth;
+using Multi_Tenant_Notification_Gateway.Realtime;
 using NotificationGateway.Application.Abstractions;
 using NotificationGateway.Application.Common;
 using NotificationGateway.Application.Inbox;
 
-namespace Multi_Tenant_Notification_Gateway.Realtime;
+namespace Multi_Tenant_Notification_Gateway.Controllers;
 
 /// <summary>
 /// Server-Sent Events: the same pushes as the SignalR hub, over a plain HTTP response, for clients that cannot use
