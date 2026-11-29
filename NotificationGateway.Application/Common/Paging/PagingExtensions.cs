@@ -29,8 +29,8 @@ public static class PagingExtensions
 
     /// <summary>
     /// Applies <c>sortBy</c>/<c>sortDir</c> from a whitelist of sortable fields (never builds expressions from user input).
-    /// An unknown or missing <c>sortBy</c> falls back to the default field AND its default direction: a direction only
-    /// means something for the field it was asked for.
+    /// No <c>sortBy</c>: the default field, in <c>sortDir</c> if given. An unknown <c>sortBy</c> falls back to the default
+    /// field AND its default direction, because the direction was asked for a field we do not sort by.
     /// </summary>
     public static IQueryable<T> SortBy<T>(this IQueryable<T> query, PageQuery q,
         IReadOnlyDictionary<string, Func<IQueryable<T>, bool, IQueryable<T>>> fields, string defaultField, bool defaultDescending)
@@ -50,9 +50,8 @@ public static class PagingExtensions
         string defaultField, bool defaultDescending)
     {
         var requested = q.SortBy?.Trim();
-        return !string.IsNullOrEmpty(requested) && fields.ContainsKey(requested)
-            ? (requested, q.IsDescending(false))
-            : (defaultField, defaultDescending);
+        if (string.IsNullOrEmpty(requested)) return (defaultField, q.IsDescending(defaultDescending));   // ?sortDir= alone flips the default order
+        return fields.ContainsKey(requested) ? (requested, q.IsDescending(false)) : (defaultField, defaultDescending);
     }
 
     /// <summary>One typed sort field for <see cref="SortBy{T}(IQueryable{T}, PageQuery, IReadOnlyDictionary{string, Func{IQueryable{T}, bool, IQueryable{T}}}, string, bool)"/>.</summary>
