@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Multi_Tenant_Notification_Gateway.Auth;
+using NotificationGateway.Application.Common;
 using NotificationGateway.Application.Templates;
 
 namespace Multi_Tenant_Notification_Gateway.Controllers;
@@ -14,9 +15,12 @@ namespace Multi_Tenant_Notification_Gateway.Controllers;
 [Authorize(Policy = Policies.TenantAdmin)]
 public sealed class NotificationTemplatesController(TemplateService service) : ControllerBase
 {
+    /// <summary>
+    /// ?search=(code/subject/body)&amp;code=&amp;channel=&amp;language=&amp;includeInactive=&amp;scope=shared|tenant
+    /// &amp;page=&amp;pageSize=&amp;sortBy=code|createdAt|version|channel|language
+    /// </summary>
     [HttpGet]
-    public Task<IReadOnlyList<TemplateDto>> List([FromQuery] string? code, [FromQuery] bool includeInactive, CancellationToken ct) =>
-        service.ListAsync(code, includeInactive, ct);
+    public Task<PagedResult<TemplateDto>> List([FromQuery] TemplateListQuery query, CancellationToken ct) => service.ListAsync(query, ct);
 
     [HttpPost]
     public Task<TemplateDto> CreateVersion(CreateTemplateVersionRequest request, CancellationToken ct) => service.CreateVersionAsync(request, ct);

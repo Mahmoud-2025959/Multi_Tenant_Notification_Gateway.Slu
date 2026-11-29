@@ -23,4 +23,7 @@ public sealed class QuotaUsage : ITenantOwned
     public string ChannelKey { get; private set; } = default!;
     public string PeriodKey { get; private set; } = default!;
     public long Used { get; private set; }
+
+    /// <summary>Platform operator gives the tenant a fresh allowance for the current period.</summary>
+    public void Reset() => Used = 0;
 }

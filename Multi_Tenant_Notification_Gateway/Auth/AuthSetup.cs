@@ -1,3 +1,6 @@
+using System.Text.Json;
+using Microsoft.AspNetCore.Mvc;
+using Multi_Tenant_Notification_Gateway.Localization;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Text;
@@ -5,49 +8,6 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 
 namespace Multi_Tenant_Notification_Gateway.Auth;
-
-public sealed class JwtOptions
-{
-    public const string SectionName = "Jwt";
-
-    /// <summary>Must match the issuer of the Attendance System's tokens.</summary>
-    public string Issuer { get; set; } = "attendance-system";
-    public string Audience { get; set; } = "notification-gateway";
-
-    /// <summary>Symmetric key shared with the token issuer (≥ 32 chars). In production comes from a secret store.</summary>
-    public string SigningKey { get; set; } = string.Empty;
-
-    /// <summary>Exposes POST /api/dev/token. Never enable outside Development.</summary>
-    public bool EnableDevTokens { get; set; }
-}
-
-/// <summary>Claim + role names agreed with the token issuer.</summary>
-public static class GatewayClaims
-{
-    public const string TenantId = "tenant_id";
-    public const string Subject = "sub";
-    public const string Role = "role";
-}
-
-public static class Roles
-{
-    /// <summary>Platform operator: tenants, shared providers/templates, provider catalog.</summary>
-    public const string SystemAdmin = "SystemAdmin";
-    /// <summary>Tenant administrator: the tenant's channels, providers, templates, routing, quotas, reports.</summary>
-    public const string TenantAdmin = "TenantAdmin";
-    /// <summary>A business module (e.g. the Attendance System backend) that sends notifications.</summary>
-    public const string Service = "Service";
-    /// <summary>End user: own inbox and preferences.</summary>
-    public const string TenantUser = "TenantUser";
-}
-
-public static class Policies
-{
-    public const string SystemAdmin = "SystemAdmin";
-    public const string TenantAdmin = "TenantAdmin";
-    public const string Sender = "Sender";
-    public const string TenantMember = "TenantMember";
-}
 
 public static class AuthSetup
 {
@@ -77,13 +37,41 @@ public static class AuthSetup
                 };
                 o.Events = new JwtBearerEvents
                 {
-                    // Browsers cannot set headers on WebSockets: SignalR sends the token as ?access_token=.
+                    // Browsers cannot set headers on WebSockets (SignalR) or EventSource (SSE): the token comes as ?access_token=.
+                    // Accepted on those two paths only, so tokens do not end up in URLs (and logs) anywhere else.
                     OnMessageReceived = ctx =>
                     {
                         var token = ctx.Request.Query["access_token"];
-                        if (!string.IsNullOrEmpty(token) && ctx.HttpContext.Request.Path.StartsWithSegments("/hubs"))
+                        var path = ctx.HttpContext.Request.Path;
+                        if (!string.IsNullOrEmpty(token) && (path.StartsWithSegments("/hubs") || path.StartsWithSegments("/api/me/notifications/stream")))
                             ctx.Token = token;
                         return Task.CompletedTask;
+                    },
+
+                    // 401 / 403 with a ProblemDetails body in the request language instead of an empty response.
+                    OnChallenge = async ctx =>
+                    {
+                        ctx.HandleResponse();
+                        if (ctx.Response.HasStarted) return;
+                        ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                        ctx.Response.Headers.WWWAuthenticate = ctx.AuthenticateFailure is null ? "Bearer" : "Bearer error=\"invalid_token\"";
+                        await ctx.Response.WriteAsJsonAsync(new ProblemDetails
+                        {
+                            Status = 401,
+                            Title = ApiMessages.Title("Unauthorized"),
+                            Detail = ApiMessages.Translate("Authentication is required.")
+                        }, (JsonSerializerOptions?)null, "application/problem+json");
+                    },
+                    OnForbidden = async ctx =>
+                    {
+                        if (ctx.Response.HasStarted) return;
+                        ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+                        await ctx.Response.WriteAsJsonAsync(new ProblemDetails
+                        {
+                            Status = 403,
+                            Title = ApiMessages.Title("Forbidden"),
+                            Detail = ApiMessages.Translate("Your role does not allow this action.")
+                        }, (JsonSerializerOptions?)null, "application/problem+json");
                     }
                 };
             });

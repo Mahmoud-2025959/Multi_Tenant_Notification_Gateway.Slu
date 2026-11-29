@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Multi_Tenant_Notification_Gateway.Auth;
+using NotificationGateway.Application.Common;
 using NotificationGateway.Application.Settings;
 using NotificationGateway.Application.Webhooks;
 using NotificationGateway.Domain.Enums;
@@ -33,8 +34,9 @@ public sealed class TenantNotificationSettingsController(
 
     // ------------------------------------------------------------ channels (activation, retry policy, provider chain)
 
+    /// <summary>?search=&amp;isEnabled=&amp;isConfigured=&amp;page=&amp;pageSize=&amp;sortBy=channel|isEnabled|maxAttempts</summary>
     [HttpGet("channels")]
-    public Task<IReadOnlyList<ChannelSettingDto>> Channels(CancellationToken ct) => channels.ListAsync(ct);
+    public Task<PagedResult<ChannelSettingDto>> Channels([FromQuery] ChannelListQuery query, CancellationToken ct) => channels.ListAsync(query, ct);
 
     [HttpPut("channels/{channelId}")]
     public Task<ChannelSettingDto> UpdateChannel(NotificationChannel channelId, UpdateChannelSettingRequest request, CancellationToken ct) =>
@@ -50,9 +52,13 @@ public sealed class TenantNotificationSettingsController(
 
     // ------------------------------------------------------------ provider configurations (secrets are write-only)
 
+    /// <summary>
+    /// ?search=(name/provider key/sender)&amp;channel=&amp;providerKey=&amp;isActive=&amp;isShared=
+    /// &amp;page=&amp;pageSize=&amp;sortBy=channel|name|providerKey|createdAt|updatedAt
+    /// </summary>
     [HttpGet("providers")]
-    public Task<IReadOnlyList<ProviderConfigurationDto>> Providers([FromQuery] NotificationChannel? channel, CancellationToken ct) =>
-        providers.ListAsync(channel, ct);
+    public Task<PagedResult<ProviderConfigurationDto>> Providers([FromQuery] ProviderConfigurationQuery query, CancellationToken ct) =>
+        providers.ListAsync(query, ct);
 
     [HttpGet("providers/{providerId:guid}")]
     public Task<ProviderConfigurationDto> GetProvider(Guid providerId, CancellationToken ct) => providers.GetAsync(providerId, ct);
@@ -82,8 +88,9 @@ public sealed class TenantNotificationSettingsController(
 
     // ------------------------------------------------------------ routing rules
 
+    /// <summary>?search=(name/type)&amp;isActive=&amp;notificationType=&amp;minPriority=&amp;page=&amp;pageSize=&amp;sortBy=order|name</summary>
     [HttpGet("routing-rules")]
-    public Task<IReadOnlyList<RoutingRuleDto>> RoutingRules(CancellationToken ct) => routing.ListAsync(ct);
+    public Task<PagedResult<RoutingRuleDto>> RoutingRules([FromQuery] RoutingRuleListQuery query, CancellationToken ct) => routing.ListAsync(query, ct);
 
     [HttpPost("routing-rules")]
     public Task<RoutingRuleDto> CreateRule(UpsertRoutingRuleRequest request, CancellationToken ct) => routing.CreateAsync(request, ct);
@@ -96,12 +103,33 @@ public sealed class TenantNotificationSettingsController(
 
     // ------------------------------------------------------------ quotas (read: tenant admin, write: platform)
 
+    /// <summary>
+    /// Live usage per quota: used, remaining, usage %, period end. ?channel=&amp;period=&amp;minUsagePercent=&amp;search=
+    /// &amp;page=&amp;pageSize=&amp;sortBy=channel|period|limit|used|usagePercent|remaining
+    /// </summary>
     [HttpGet("quotas")]
-    public Task<IReadOnlyList<QuotaDto>> Quotas(CancellationToken ct) => quotas.ListAsync(ct);
+    public Task<PagedResult<QuotaDto>> Quotas([FromQuery] QuotaListQuery query, CancellationToken ct) => quotas.ListAsync(query, ct);
 
+    [HttpGet("quotas/{quotaId:guid}")]
+    public Task<QuotaDto> GetQuota(Guid quotaId, CancellationToken ct) => quotas.GetAsync(quotaId, ct);
+
+    /// <summary>Creates the quota for (channel, period) or replaces its limit.</summary>
     [HttpPut("quotas")]
     [Authorize(Policy = Policies.SystemAdmin)]
     public Task<QuotaDto> UpsertQuota(UpsertQuotaRequest request, CancellationToken ct) => quotas.UpsertAsync(request, ct);
+
+    /// <summary>
+    /// Change an existing quota: { "limit": 5000 } sets a new limit, { "adjustBy": 500 } raises it, { "adjustBy": -200 } lowers it.
+    /// Takes effect on the next send. Lowering below what was already used blocks further sends until the period ends.
+    /// </summary>
+    [HttpPatch("quotas/{quotaId:guid}")]
+    [Authorize(Policy = Policies.SystemAdmin)]
+    public Task<QuotaDto> AdjustQuota(Guid quotaId, AdjustQuotaRequest request, CancellationToken ct) => quotas.AdjustAsync(quotaId, request, ct);
+
+    /// <summary>Starts the current period's usage again from zero (e.g. extra volume was purchased).</summary>
+    [HttpPost("quotas/{quotaId:guid}/reset-usage")]
+    [Authorize(Policy = Policies.SystemAdmin)]
+    public Task<QuotaDto> ResetQuotaUsage(Guid quotaId, CancellationToken ct) => quotas.ResetUsageAsync(quotaId, ct);
 
     [HttpDelete("quotas/{quotaId:guid}")]
     [Authorize(Policy = Policies.SystemAdmin)]
@@ -109,8 +137,9 @@ public sealed class TenantNotificationSettingsController(
 
     // ------------------------------------------------------------ provider callback (webhook) registrations
 
+    /// <summary>?search=(provider key)&amp;isActive=&amp;providerConfigurationId=&amp;page=&amp;pageSize=&amp;sortBy=createdAt|providerKey|isActive</summary>
     [HttpGet("webhooks")]
-    public Task<IReadOnlyList<WebhookRegistrationDto>> Webhooks(CancellationToken ct) => webhooks.ListAsync(ct);
+    public Task<PagedResult<WebhookRegistrationDto>> Webhooks([FromQuery] WebhookListQuery query, CancellationToken ct) => webhooks.ListAsync(query, ct);
 
     /// <summary>The signing secret is returned ONCE in this response.</summary>
     [HttpPost("webhooks")]

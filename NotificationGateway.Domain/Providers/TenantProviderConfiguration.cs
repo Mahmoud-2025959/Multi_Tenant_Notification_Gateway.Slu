@@ -63,6 +63,13 @@ public sealed class TenantProviderConfiguration : Entity, IOptionallyTenantOwned
     public string? SenderIdentity { get; private set; }
 
     public bool IsActive { get; private set; }
+
+    /// <summary>
+    /// Optional negotiated price of THIS account (e.g. the tenant's own Twilio contract). Null = use the catalog list price.
+    /// </summary>
+    public decimal? CostPerMessage { get; private set; }
+    public string? CostCurrency { get; private set; }
+
     public DateTimeOffset CreatedAt { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
 
@@ -93,6 +100,12 @@ public sealed class TenantProviderConfiguration : Entity, IOptionallyTenantOwned
 
     /// <summary>Used by master-key rotation: re-encrypts with a new key WITHOUT changing the secret value or version.</summary>
     public void ReplaceEnvelope(string reEncrypted) => EncryptedSecrets = reEncrypted;
+
+    public void SetPricing(decimal? costPerMessage, string? currency, DateTimeOffset now)
+    {
+        (CostPerMessage, CostCurrency) = Pricing.Normalize(costPerMessage, currency);
+        UpdatedAt = now;
+    }
 
     public void Deactivate(DateTimeOffset now)
     {

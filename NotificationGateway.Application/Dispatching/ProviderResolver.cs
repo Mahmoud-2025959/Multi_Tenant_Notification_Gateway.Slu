@@ -2,11 +2,8 @@ using Microsoft.EntityFrameworkCore;
 using NotificationGateway.Application.Abstractions;
 using NotificationGateway.Application.Providers;
 using NotificationGateway.Domain.Enums;
-using NotificationGateway.Domain.Providers;
 
 namespace NotificationGateway.Application.Dispatching;
-
-public sealed record ResolvedProvider(TenantProviderConfiguration Configuration, INotificationProvider Adapter);
 
 /// <summary>
 /// ProviderResolver: turns the tenant's provider chain for a channel (primary + fallbacks, ordered) into usable

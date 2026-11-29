@@ -187,7 +187,7 @@ public sealed class TestTenant(GatewayFactory factory, Guid id, string code, Htt
     {
         await EnableChannelAsync(channel);
         var list = await Admin.GetFromJsonAsync<JsonElement>($"{Base}/providers?channel={channel}", GatewayFactory.Json);
-        var shared = list.EnumerateArray().First(c => c.GetProperty("providerKey").GetString() == providerKey && c.GetProperty("isShared").GetBoolean());
+        var shared = list.GetProperty("items").EnumerateArray().First(c => c.GetProperty("providerKey").GetString() == providerKey && c.GetProperty("isShared").GetBoolean());
         await SetChainAsync(channel, shared.GetProperty("id").GetGuid());
     }
 

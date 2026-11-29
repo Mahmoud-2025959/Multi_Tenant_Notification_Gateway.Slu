@@ -30,52 +30,78 @@ public sealed class NotificationQueryService(IApplicationDbContext db, ITenantCo
             d.Id, d.RecipientId, d.Recipient?.UserId, d.Channel, d.Status, d.AttemptCount, d.MaxAttempts, d.LastProviderKey, d.ProviderMessageId,
             d.LastError, Mask(d.Channel, d.Address), d.Subject, d.Language, d.TemplateVersion, d.CreatedAt, d.SentAt, d.DeliveredAt, d.NextAttemptAt,
             attempts.Where(a => a.DeliveryId == d.Id).Select(a => new DeliveryAttemptDto(a.AttemptNumber, a.ProviderKey, a.ProviderConfigurationId,
-                a.Outcome, a.ProviderMessageId, a.ErrorCode, a.ErrorMessage, a.HttpStatus, a.StartedAt, a.DurationMs)).ToList())).ToList();
+                a.Outcome, a.ProviderMessageId, a.ErrorCode, a.ErrorMessage, a.HttpStatus, a.StartedAt, a.DurationMs,
+                a.BillableUnits, a.Cost, a.CostCurrency)).ToList())).ToList();
 
         return new NotificationDetailDto(n.Id, n.NotificationType, n.TemplateCode, n.Priority, n.IdempotencyKey, n.CorrelationId, n.RequestedBy,
             n.CreatedAt, OverallStatus(n.Deliveries), deliveries);
     }
 
+    private static readonly Dictionary<string, Func<IQueryable<Notification>, bool, IQueryable<Notification>>> NotificationSort = PagingExtensions.Fields(
+        ("createdAt", PagingExtensions.By<Notification, DateTimeOffset>(n => n.CreatedAt)),
+        ("priority", PagingExtensions.By<Notification, NotificationPriority>(n => n.Priority)),
+        ("notificationType", PagingExtensions.By<Notification, string>(n => n.NotificationType)),
+        ("templateCode", PagingExtensions.By<Notification, string>(n => n.TemplateCode)));
+
+    private static readonly Dictionary<string, Func<IQueryable<NotificationDelivery>, bool, IQueryable<NotificationDelivery>>> DeliverySort = PagingExtensions.Fields(
+        ("updatedAt", PagingExtensions.By<NotificationDelivery, DateTimeOffset>(d => d.UpdatedAt)),
+        ("createdAt", PagingExtensions.By<NotificationDelivery, DateTimeOffset>(d => d.CreatedAt)),
+        ("attemptCount", PagingExtensions.By<NotificationDelivery, int>(d => d.AttemptCount)),
+        ("channel", PagingExtensions.By<NotificationDelivery, NotificationChannel>(d => d.Channel)));
+
     public async Task<PagedResult<NotificationListItemDto>> ListAsync(NotificationQuery q, CancellationToken ct)
     {
         tenant.RequireTenantId();
-        var page = Math.Max(1, q.Page);
-        var size = Math.Clamp(q.PageSize, 1, 200);
 
         var query = db.Notifications.AsNoTracking();
         if (!string.IsNullOrWhiteSpace(q.NotificationType)) query = query.Where(n => n.NotificationType == q.NotificationType);
+        if (!string.IsNullOrWhiteSpace(q.TemplateCode)) query = query.Where(n => n.TemplateCode == q.TemplateCode);
+        if (!string.IsNullOrWhiteSpace(q.CorrelationId)) query = query.Where(n => n.CorrelationId == q.CorrelationId);
         if (q.From is not null) query = query.Where(n => n.CreatedAt >= q.From);
         if (q.To is not null) query = query.Where(n => n.CreatedAt < q.To);
         if (q.Status is not null) query = query.Where(n => n.Deliveries.Any(d => d.Status == q.Status));
         if (q.Channel is not null) query = query.Where(n => n.Deliveries.Any(d => d.Channel == q.Channel));
         if (!string.IsNullOrWhiteSpace(q.ProviderKey)) query = query.Where(n => n.Deliveries.Any(d => d.LastProviderKey == q.ProviderKey));
         if (q.Priority is not null) query = query.Where(n => n.Priority == q.Priority);
+        if (!string.IsNullOrWhiteSpace(q.RecipientUserId)) query = query.Where(n => n.Deliveries.Any(d => d.Recipient.UserId == q.RecipientUserId));
+        if (q.Term is { } term)
+            query = query.Where(n => n.NotificationType.Contains(term) || n.TemplateCode.Contains(term)
+                                     || (n.CorrelationId != null && n.CorrelationId.Contains(term))
+                                     || (n.IdempotencyKey != null && n.IdempotencyKey.Contains(term))
+                                     || (n.RequestedBy != null && n.RequestedBy.Contains(term))
+                                     || n.Deliveries.Any(d => d.Recipient.UserId != null && d.Recipient.UserId.Contains(term)));
 
-        var total = await query.CountAsync(ct);
-        var items = await query.OrderByDescending(n => n.CreatedAt).Skip((page - 1) * size).Take(size)
+        return await query.SortBy(q, NotificationSort, "createdAt", defaultDescending: true)
             .Select(n => new NotificationListItemDto(n.Id, n.NotificationType, n.TemplateCode, n.Priority, n.CreatedAt,
                 n.Deliveries.Count(),
                 n.Deliveries.Count(d => d.Status == DeliveryStatus.Sent || d.Status == DeliveryStatus.Delivered),
                 n.Deliveries.Count(d => d.Status == DeliveryStatus.Failed || d.Status == DeliveryStatus.DeadLettered),
                 n.Deliveries.Count(d => d.Status == DeliveryStatus.Queued || d.Status == DeliveryStatus.Retrying
                                         || d.Status == DeliveryStatus.Processing || d.Status == DeliveryStatus.Accepted)))
-            .ToListAsync(ct);
-
-        return new PagedResult<NotificationListItemDto>(items, page, size, total);
+            .ToPagedAsync(q, ct);
     }
 
-    public async Task<PagedResult<DeliveryDetailDto>> ListProblemDeliveriesAsync(int page, int pageSize, CancellationToken ct)
+    public async Task<PagedResult<DeliveryDetailDto>> ListProblemDeliveriesAsync(ProblemDeliveryQuery q, CancellationToken ct)
     {
         tenant.RequireTenantId();
-        page = Math.Max(1, page);
-        pageSize = Math.Clamp(pageSize, 1, 200);
-        var query = db.Deliveries.AsNoTracking().Include(d => d.Recipient)
-            .Where(d => d.Status == DeliveryStatus.DeadLettered || d.Status == DeliveryStatus.Uncertain || d.Status == DeliveryStatus.Failed);
-        var total = await query.CountAsync(ct);
-        var rows = await query.OrderByDescending(d => d.UpdatedAt).Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(ct);
-        return new PagedResult<DeliveryDetailDto>(rows.Select(d => new DeliveryDetailDto(d.Id, d.RecipientId, d.Recipient?.UserId, d.Channel, d.Status,
+        var query = db.Deliveries.AsNoTracking().Include(d => d.Recipient).AsQueryable();
+        query = q.Status is not null
+            ? query.Where(d => d.Status == q.Status)
+            : query.Where(d => d.Status == DeliveryStatus.DeadLettered || d.Status == DeliveryStatus.Uncertain || d.Status == DeliveryStatus.Failed);
+        if (q.Channel is not null) query = query.Where(d => d.Channel == q.Channel);
+        if (!string.IsNullOrWhiteSpace(q.ProviderKey)) query = query.Where(d => d.LastProviderKey == q.ProviderKey);
+        if (q.From is not null) query = query.Where(d => d.CreatedAt >= q.From);
+        if (q.To is not null) query = query.Where(d => d.CreatedAt < q.To);
+        if (q.Term is { } term)
+            query = query.Where(d => (d.Recipient.UserId != null && d.Recipient.UserId.Contains(term))
+                                     || (d.LastProviderKey != null && d.LastProviderKey.Contains(term))
+                                     || (d.ProviderMessageId != null && d.ProviderMessageId.Contains(term))
+                                     || (d.LastError != null && d.LastError.Contains(term)));
+
+        var page = await query.SortBy(q, DeliverySort, "updatedAt", defaultDescending: true).ToPagedAsync(q, ct);
+        return page.Map(d => new DeliveryDetailDto(d.Id, d.RecipientId, d.Recipient?.UserId, d.Channel, d.Status,
             d.AttemptCount, d.MaxAttempts, d.LastProviderKey, d.ProviderMessageId, d.LastError, Mask(d.Channel, d.Address), d.Subject, d.Language,
-            d.TemplateVersion, d.CreatedAt, d.SentAt, d.DeliveredAt, d.NextAttemptAt, Array.Empty<DeliveryAttemptDto>())).ToList(), page, pageSize, total);
+            d.TemplateVersion, d.CreatedAt, d.SentAt, d.DeliveredAt, d.NextAttemptAt, Array.Empty<DeliveryAttemptDto>()));
     }
 
     internal static string OverallStatus(IEnumerable<NotificationDelivery> deliveries)

@@ -29,7 +29,10 @@ Environment variables use `__` for nesting, e.g. `Jwt__SigningKey`.
 | `Jwt:EnableDevTokens` | `false` | Dev token endpoint. Never `true` in production |
 | `SecretProtection:ActiveKeyId` | — | Key id used to encrypt new envelopes |
 | `SecretProtection:Keys:<id>` | — | Base64 32-byte master keys. **Secret** — Key Vault / Docker secrets |
-| `RabbitMq:Enabled` / `Uri` / `Exchange` / `WakeupQueue` | `true` / `amqp://guest:guest@localhost:5672/` | Broker for dispatch wake-ups |
+| `RabbitMq:Enabled` / `Uri` / `Exchange` / `WakeupQueue` | `true` / `amqp://guest:guest@localhost:5672/` | Broker for dispatch wake-ups. Each instance consumes from its own exclusive, auto-delete queue `{WakeupQueue}.{machine}.{id}` (capped at 100 messages, drop oldest), so every instance gets every wake-up and nothing piles up while the gateway is down. With the broker off or unreachable, wake-ups are local + DB polling and the outbox closes the message after 10 failed publishes |
+| `RabbitMq:ReconnectDelaySeconds` | `15` | After a failed connect the publisher waits this long before trying again (the relay never blocks on every message) |
+| `Webhooks:PublicBaseUrl` | — | Public base URL providers call (e.g. `https://notify.example.gov.eg`). Needed behind a reverse proxy for URL-signed callbacks (Twilio) |
+| `ForwardedHeaders:KnownProxies` | — (loopback only) | IPs of reverse proxies whose `X-Forwarded-For/Proto/Host` are trusted (client IP for rate limits, public scheme/host) |
 | `Workers:Enabled` | `true` | Run dispatcher/outbox/recovery workers in this instance |
 | `Workers:BatchSize` / `Parallelism` / `PollSeconds` / `LeaseSeconds` | 20 / 8 / 2 / 120 | Throughput and safety (`LeaseSeconds` > max provider timeout) |
 | `CircuitBreaker:FailureThreshold` / `OpenSeconds` | 5 / 60 | Per provider configuration |
