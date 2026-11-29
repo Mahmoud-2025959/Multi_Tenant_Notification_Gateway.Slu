@@ -113,5 +113,6 @@ Demo requests: `Multi_Tenant_Notification_Gateway/demo.http`.
 - [x] Webhooks (signed, timestamped, replay-protected, ownership), SSRF guard, quotas, rate limits, reports with filters
 - [x] Tests T01–T18 + security tests + unit + architecture
 - [x] 9 documents + ERD + diagrams + demo
-- [x] Test run: 84 passed, 0 failed (see docs/Testing_Report.md)
+- [x] Test run: 84 passed, 0 failed on 2026-11-22; newer suites listed in docs/Testing_Report.md §5.1
+- [x] Message catalog: every message has a stable code and an Arabic translation; no inline exception messages or magic strings (enforced by `MessageCatalogTests`)
 - [x] Clean-code refactor: one type per file, feature folders, SOLID split of the dispatcher, billing strategies, localizer interface, Options for tunables

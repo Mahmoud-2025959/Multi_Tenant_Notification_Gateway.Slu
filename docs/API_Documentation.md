@@ -7,7 +7,7 @@ Authentication: `Authorization: Bearer <JWT>` (claims `sub`, `tenant_id`, `role`
 
 | Topic | Rule |
 |---|---|
-| Errors | RFC 7807 `application/problem+json` with `code` and `traceId` |
+| Errors | RFC 7807 `application/problem+json` with `code`, `language` and `traceId` on every error (400, 401, 403, 404, 409, 429, 500). `code` is the stable catalog code (e.g. `pricing.negative`, `idempotency.key_reused`, `quota_exceeded`, `not_found`): branch on it, not on the text |
 | 400 | Validation (`errors` per field), business rule (`code`) |
 | 401 | Missing/invalid token, invalid webhook signature |
 | 403 | Wrong role, or `{tenantId}`/body `tenantId` ≠ token tenant, unknown/inactive tenant |

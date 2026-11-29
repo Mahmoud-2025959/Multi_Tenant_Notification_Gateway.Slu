@@ -1,6 +1,8 @@
 # Testing Report
 
-> **Status:** all suites green — 84 tests, 0 failed (run of 2026-11-22 on Windows, .NET 8 SDK, runtime 8.0.34, SQL Server LocalDB).
+> **Status:** last recorded full run: 84 tests, 0 failed (2026-11-22, Windows, .NET 8 SDK, runtime 8.0.34, SQL Server LocalDB).
+> Tests added since then (section 5.1) were run green on 2026-11-29 after the clean-code refactor; the message-catalog
+> change of 2026-11-29 (commit `5a76e0f`) needs a fresh `dotnet test` run, whose counts replace the table in section 5.
 > Integration results come from `test-results.txt` (`dotnet test --logger "console;verbosity=normal"`).
 
 ## 1. How to run
@@ -22,7 +24,7 @@ $env:NG_TEST_SQL="docker"; dotnet test
 |---|---|---|
 | `NotificationGateway.UnitTests` | Unit | Delivery state machine, preferences/quiet hours, template rendering (missing placeholders, HTML encoding, Arabic, no expression execution), routing rule matching, backoff with jitter, webhook signatures (reference HMAC + timestamp, Twilio, SendGrid ECDSA), SSRF IP rules and endpoint validation, SMS GSM-7/UCS-2 segments |
 | `NotificationGateway.IntegrationTests` | Integration (real API host + real SQL Server) | T01–T18 + security boundaries |
-| `NotificationGateway.ArchitectureTests` | Architecture (NetArchTest) | Clean Architecture dependency rules, provider SDKs only in adapters |
+| `NotificationGateway.ArchitectureTests` | Architecture (NetArchTest + reflection) | Clean Architecture dependency rules, provider SDKs only in adapters, message catalog completeness (Arabic for every user-facing message, matching placeholders, no exception built from an inline string) |
 
 Integration tests run the real HTTP pipeline (JWT, tenant middleware, controllers, EF Core, SQL Server). Background
 workers are disabled and the dispatcher is driven explicitly, so results are deterministic. External vendors are replaced by
@@ -85,6 +87,17 @@ Notes from the run:
 - During development T16 first asserted that one concurrent leasing round must take all due rows. `READPAST` correctly makes
   concurrent dispatchers skip rows another one holds, so the test was corrected to assert *no double lease* plus *no lost row*
   across rounds — which is the actual requirement.
+
+### 5.1 Tests added after the 2026-11-22 run
+
+| Area | Tests | What they prove |
+|---|---|---|
+| Billing | `BillableUnitsTests`, `UnitTests/Application/Billing/SmsSegmentTests` | GSM-7 160/153 and UCS-2 70/67 boundaries, extension characters = 2 septets, emoji = 2 UTF-16 units, one Arabic letter or combining accent switches the whole message to UCS-2, empty body = 0 segments, per-channel billing policy |
+| Pricing and quotas | `PricingTests`, quota adjust tests | Currency normalisation and validation codes; raising/lowering a quota never goes below zero |
+| Paging | `PagingTests` | Page/size clamping; sort only from the whitelist; unknown `sortBy` falls back to the default field and direction; `sortDir` alone flips the default order |
+| Lists, quotas, cost, realtime | `ListsQuotasCostAndRealtimeTests` | Search/filter/paging on list endpoints, quota adjust and reset, cost snapshot per attempt, SSE stream, hub disconnect |
+| Arabic / English | `I18N Errors come back in Arabic…` | `?lang=ar` and `Accept-Language: ar`, English by default, titles, details, field errors and enum labels |
+| Message catalog | `ArchitectureTests/MessageCatalogTests` | Every user-facing catalog message has Arabic; Arabic uses only the English placeholders; codes are not reused; no `throw new XxxException("...")` in production code |
 
 ## 6. Practical demonstration
 

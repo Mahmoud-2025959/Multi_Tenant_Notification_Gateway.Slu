@@ -142,6 +142,31 @@ Key properties:
 | Placeholder-only templates (`{{Name}}`) | Tenant-authored templates can never execute code | No loops/conditions (Scriban templates from the Attendance System were simplified) |
 | Tenant from **token only**; route/body tenant ids are validated, never trusted | Spec §6 | Admin impersonation needs an explicit header/route and is audited |
 
+### Messages and localization (no inline strings)
+
+Every message the system produces is a `CatalogMessage`: a stable **code** (part of the API contract, used by clients and
+by translations) plus the English template with positional placeholders. Messages are declared once per layer and never
+written inline:
+
+| Catalog | Layer | Contents |
+|---|---|---|
+| `DomainMessages` | Domain | Business-rule violations, domain status reasons |
+| `AppMessages` | Application | Validation, access, idempotency, sending, quotas, providers, webhooks, reports, warnings, stored delivery reasons |
+| `ApiMessages` | API | Problem titles, authentication, tenant resolution, rate limits |
+| `ProviderMessages`, `InfrastructureMessages` | Infrastructure | Adapter outcomes (stored on attempts), startup and cryptography errors |
+
+Exceptions carry the catalog message and its arguments (`ICatalogException`). The English text goes to the logs; the HTTP
+layer renders the same message in the caller's language through `IApiMessageLocalizer`, which looks up `ArabicCatalog` **by
+code** and translates enum and nested-message arguments too. Validation errors keep their code per field
+(`ValidationError`). The application layer localizes caller-facing text (send warnings, cost-report notes) through the
+`IMessageLocalizer` port, so it never depends on ASP.NET Core. Only ASP.NET Core's own model-binding messages are
+recognised by pattern (`FrameworkMessages`), because the framework writes them.
+
+Other fixed values are named constants next to their owner: sort fields (`SortFields`), headers, routes, configuration keys,
+provider API fields, RabbitMQ names and the SQL schema (`DbSchema`). `MessageCatalogTests` fail the build when a
+user-facing message lacks Arabic, when Arabic asks for a value the English template does not pass, or when an exception is
+built from an inline string.
+
 ## 5. Scaling and multiple instances
 
 - API instances are stateless; any number can run behind a load balancer.
