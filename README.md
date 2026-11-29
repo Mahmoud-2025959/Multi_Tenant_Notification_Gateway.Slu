@@ -12,6 +12,38 @@ NotificationGateway.Infrastructure    EF Core, tenant isolation, AES-GCM secrets
 NotificationGateway.UnitTests | IntegrationTests (Testcontainers SQL Server) | ArchitectureTests (NetArchTest)
 ```
 
+Inside each project, one type per file and one folder per feature. Request/response records live in a `Contracts/`
+folder next to the service that uses them. Namespaces stay at the feature level, so moving a file between sub-folders
+never breaks a `using`.
+
+```
+Multi_Tenant_Notification_Gateway/
+  Auth/            JwtOptions, GatewayClaims, Roles, Policies, AuthSetup
+  Controllers/     one controller per resource (+ Queries/ for shared query models)
+  Localization/    ApiMessages (AR/EN catalog), IApiMessageLocalizer, ApiLocalization (request culture)
+  Seed/            DevDataSeeder (Development only)
+  Middleware/      TenantResolutionMiddleware, GlobalExceptionHandler, RateLimitSetup + GatewayRateLimitOptions
+  Realtime/        NotificationHub, UserPresence, RealtimeStreamBroker, SignalRRealtimePublisher, RealtimeStreamOptions
+NotificationGateway.Application/
+  Abstractions/    ports implemented by Infrastructure (one interface per file)
+  Billing/         BillableUnits rules, IBillableUnitsPolicy strategies, BillableUnitsCalculator, AttemptCostRecorder
+  Common/          Guard, SecretBindings, Exceptions/, Paging/
+  Dispatching/     DeliveryProcessor + its collaborators (preference gate, circuit breaker, call executor), RetryPolicy
+  Providers/       INotificationProvider contract, NotificationMessage/Result, descriptors, IProviderRegistry
+  Inbox/ Notifications/ Reports/ Routing/ Templates/ Webhooks/   service + Contracts/
+  Settings/        Channels/ Providers/ Quotas/ Routing/ Preferences/ Tenants/  (each with Contracts/)
+NotificationGateway.Infrastructure/
+  Messaging/       RabbitMqOptions, RabbitMqConnection, publisher, wake-up consumer
+  Persistence/     DbContext, Configurations/ (one per entity), Stores/ (SQL leasing, quota counter, webhook events)
+  Providers/       Email/ Sms/ Twilio/ WhatsApp/ Push/ Voice/ Internal/ Http/ Fake/ Webhooks/
+  Security/ Tenancy/ Workers/   one class per file
+```
+
+Design rules: `DeliveryProcessor` only orchestrates; each decision is a small class behind an interface
+(`IDeliveryPreferenceGate`, `IProviderCircuitBreaker`, `IProviderCallExecutor`, `IAttemptCostRecorder`). A new billing
+rule is a new `IBillableUnitsPolicy` registered in DI, and a new provider is a new adapter registered by key. Neither
+needs changes to existing classes. Tunable numbers are Options classes, not constants.
+
 ## Run locally
 
 ```bash
@@ -82,3 +114,4 @@ Demo requests: `Multi_Tenant_Notification_Gateway/demo.http`.
 - [x] Tests T01–T18 + security tests + unit + architecture
 - [x] 9 documents + ERD + diagrams + demo
 - [x] Test run: 84 passed, 0 failed (see docs/Testing_Report.md)
+- [x] Clean-code refactor: one type per file, feature folders, SOLID split of the dispatcher, billing strategies, localizer interface, Options for tunables

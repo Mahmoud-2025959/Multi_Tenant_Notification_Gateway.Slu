@@ -36,6 +36,9 @@ Environment variables use `__` for nesting, e.g. `Jwt__SigningKey`.
 | `Workers:Enabled` | `true` | Run dispatcher/outbox/recovery workers in this instance |
 | `Workers:BatchSize` / `Parallelism` / `PollSeconds` / `LeaseSeconds` | 20 / 8 / 2 / 120 | Throughput and safety (`LeaseSeconds` > max provider timeout) |
 | `CircuitBreaker:FailureThreshold` / `OpenSeconds` | 5 / 60 | Per provider configuration |
+| `RateLimiting:DefaultRequestsPerMinute` | `60` | Send-API limit when the request has no resolved tenant (a tenant's own `RequestsPerMinute` wins otherwise) |
+| `RateLimiting:WebhookRequestsPerMinutePerIp` | `600` | Anonymous provider callbacks, per caller IP |
+| `Realtime:Stream:KeepAliveSeconds` / `ClientRetryMilliseconds` | 15 / 5000 | SSE stream keep-alive comment interval and the reconnect delay sent to clients |
 | `OutboundSecurity:AllowPrivateNetworks` | `false` (`true` in Development) | SSRF guard for provider endpoints |
 | `Database:MigrateOnStartup` | `false` (always in Development) | Apply migrations at startup |
 | `Database:SeedDemoData` | `false` (`true` in Development) | Demo tenants/providers/templates |

@@ -29,6 +29,7 @@ flowchart TB
         R[ChannelRouter]
         T[TemplateResolver + TemplateRenderer]
         D[DeliveryProcessor = NotificationDispatcher]
+        DC[PreferenceGate · CircuitBreaker · CallExecutor · CostRecorder]
         PR[ProviderResolver]
         RP[RetryPolicy + circuit breaker]
         Q[NotificationQueryService · ReportService]
@@ -69,6 +70,23 @@ Application does not reference Infrastructure or ASP.NET Core, provider SDK/HTTP
 
 `NotificationService` was deliberately **not** used as a god class (spec §12): commands (orchestrator), queries
 (query service), dispatching (processor), routing, templates and webhooks are separate, individually testable classes.
+
+### Inside the dispatcher (SOLID)
+
+`DeliveryProcessor` holds the delivery flow only (tenant policy → preferences → provider chain → classification). Each
+decision it needs sits behind an interface registered in DI:
+
+| Collaborator | Responsibility |
+|---|---|
+| `IDeliveryPreferenceGate` | Opt-outs, preferred channels, quiet hours, critical override. Returns Suppressed / Deferred or "send now" |
+| `IProviderCircuitBreaker` | Loads or creates `ProviderHealth`, decides whether a call is allowed, records each outcome (a rejected recipient is not a provider failure) |
+| `IProviderCallExecutor` | Decrypts the configuration's secrets for the call, builds the provider-neutral message, enforces the timeout. Our timeout or an adapter exception → Uncertain |
+| `IAttemptCostRecorder` | Freezes the price on the attempt (negotiated price, else the catalog price) × billable units |
+| `IBillableUnitsCalculator` | Picks the first `IBillableUnitsPolicy` that applies (SMS = segments, GSM-7 160/153, UCS-2 70/67), else one unit per message |
+
+Adding a billing rule or a provider means adding a class and registering it (open/closed). The API layer reads
+localized messages through `IApiMessageLocalizer`. Tunables are Options classes: `CircuitBreakerOptions`,
+`RealtimeStreamOptions`, `GatewayRateLimitOptions`, `RabbitMqOptions`.
 
 ## 3. Request flow (accept → dispatch → receipt)
 
